@@ -26,6 +26,9 @@
   .hist img{height:90px;border-radius:6px;cursor:pointer;border:2px solid transparent;display:block}
   .hist img.sel{border-color:#2f4f4f}
   .warn{background:#fdecea;color:#7a1f1f;padding:8px 10px;border-radius:6px;font-size:13px;line-height:1.6;margin-top:8px}
+  .views{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+  .views button{margin:0;flex:1;background:#e3e9e7;color:#222;padding:10px 4px;white-space:nowrap}
+  .views button.sel{background:#2f4f4f;color:#fff}
   table{width:100%;border-collapse:collapse;font-size:14px}
   td,th{border-bottom:1px solid #eee;padding:6px 4px;text-align:left}
 </style>
@@ -34,6 +37,12 @@
 <header><h1>姿勢分析（院内用）</h1></header>
 <main>
   <section class="card">
+    <div id="views" class="views">
+      <button type="button" data-view="front" class="sel">正面</button>
+      <button type="button" data-view="back">後ろ</button>
+      <button type="button" data-view="right">右側面</button>
+      <button type="button" data-view="left">左側面</button>
+    </div>
     <div id="stage"><canvas id="view" width="1280" height="720"></canvas></div>
     <video id="video" playsinline muted></video>
     <p id="status" class="note">「カメラを開始」を押し、お客様を全身が入るように映してください。</p>
@@ -82,6 +91,16 @@
   const compareEl = document.getElementById('compare');
   const histEl = document.getElementById('hist');
   const clearBtn = document.getElementById('clearBtn');
+
+  // ---- 撮る向き ----
+  // 右側面＝お客様の右半身をカメラに向ける（画面では右向き）。左側面はその逆
+  const VIEWS = {
+    front: { label: '正面' },
+    back: { label: '後ろ' },
+    right: { label: '右側面', side: true, dir: 1, ids: [8, 12, 24, 26, 28] },
+    left: { label: '左側面', side: true, dir: -1, ids: [7, 11, 23, 25, 27] }
+  };
+  let currentView = 'front';
 
   // ---- 状態 ----
   let running = false, busy = false, frozen = false;
@@ -165,54 +184,64 @@
   function computeMetrics(lm, W, H) {
     const p = (i) => ({ x: lm[i].x * W, y: lm[i].y * H });
     const ls = p(LM.L_SH), rs = p(LM.R_SH), lh = p(LM.L_HIP), rh = p(LM.R_HIP);
-    const le = p(LM.L_EAR), re = p(LM.R_EAR);
     const shC = { x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2 };
     const hipC = { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 };
-    const earC = { x: (le.x + re.x) / 2, y: (le.y + re.y) / 2 };
     const torso = Math.hypot(shC.x - hipC.x, shC.y - hipC.y) || 1;
-    const shoulderW = Math.hypot(ls.x - rs.x, ls.y - rs.y);
-    const sideView = (shoulderW / torso) < 0.35; // 肩幅が狭い＝横向き
+    const looksSide = (Math.hypot(ls.x - rs.x, ls.y - rs.y) / torso) < 0.35; // 肩幅が狭い＝横向き
+    const v = VIEWS[currentView];
+    if (!v.side) {
+      return { view: currentView, looksSide, shoulderTilt: angleDeg(ls, rs), hipTilt: angleDeg(lh, rh) };
+    }
+    // 横向きはカメラ側の耳・肩・腰だけを使う（反対側は隠れて不正確なため）
+    const ear = p(v.ids[0]), sh = p(v.ids[1]), hip = p(v.ids[2]);
+    const len = Math.hypot(sh.x - hip.x, sh.y - hip.y) || 1;
     return {
-      shoulderTilt: angleDeg(ls, rs),
-      hipTilt: angleDeg(lh, rh),
-      headFwd: Math.abs(earC.x - shC.x) / torso, // 横向き時の頭の前後ずれ（胴の長さで割った目安）
-      sideView: sideView
+      view: currentView,
+      looksSide,
+      headFwd: (ear.x - sh.x) * v.dir / len, // 正の値＝頭が前
+      lean: Math.atan2((sh.x - hip.x) * v.dir, hip.y - sh.y) * 180 / Math.PI // 正の値＝前傾
     };
   }
 
   function makeComments(m) {
     const c = [];
-    const a = Math.abs(m.shoulderTilt);
-    if (a >= 3) {
-      c.push('肩の高さに左右差の傾向があります（約' + a.toFixed(1) + '°）。' +
-        (m.shoulderTilt > 0 ? '画面の右側' : '画面の左側') + 'の肩がやや下がって見えます。');
-    } else {
-      c.push('肩のラインはほぼ水平です。');
-    }
-    const h = Math.abs(m.hipTilt);
-    if (h >= 3) {
-      c.push('骨盤のラインに左右差の傾向があります（約' + h.toFixed(1) + '°）。' +
-        (m.hipTilt > 0 ? '画面の右側' : '画面の左側') + 'が下がって見えます。');
-    } else {
-      c.push('骨盤のラインはほぼ水平です。');
-    }
-    if (m.sideView) {
+    if (VIEWS[m.view].side) {
+      if (!m.looksSide) c.push('※ 体が真横を向いていないようです。向きを整えて撮り直してください。');
       c.push(m.headFwd >= 0.25
-        ? '横向きで見ると、頭が肩より前に出ている傾向があります（目安）。'
-        : '横向きで見ると、頭と肩の前後のバランスは大きくずれていません（目安）。');
-    } else {
-      c.push('※ 正面・後ろからの写真のため、頭の前後のずれは判定していません。横向きで撮ると判定できます。');
+        ? '頭が肩より前に出ている傾向があります（目安）。'
+        : '頭と肩の前後のバランスは大きくずれていません（目安）。');
+      if (m.lean >= 5) c.push('上半身がやや前に傾いて見えます（約' + m.lean.toFixed(1) + '°）。');
+      else if (m.lean <= -5) c.push('上半身がやや後ろに傾いて見えます（約' + Math.abs(m.lean).toFixed(1) + '°）。');
+      else c.push('上半身の前後の傾きは小さめです。');
+      return c;
     }
+    if (m.looksSide) c.push('※ 体が横を向いているようです。' + VIEWS[m.view].label + 'を向けて撮り直してください。');
+    [['肩', m.shoulderTilt], ['骨盤', m.hipTilt]].forEach(([part, t]) => {
+      if (Math.abs(t) >= 3) {
+        c.push(part + 'の左右の高さに差の傾向があります（約' + Math.abs(t).toFixed(1) + '°）。' +
+          (t > 0 ? '画面の右側' : '画面の左側') + 'がやや下がって見えます。');
+      } else {
+        c.push(part + 'のラインはほぼ水平です。');
+      }
+    });
     return c;
+  }
+
+  // 記録の向き（向き選択がなかった頃の記録は推定する）
+  function viewOf(m) { return m.view || (m.sideView ? 'oldSide' : 'front'); }
+  function viewLabel(m) { return VIEWS[viewOf(m)] ? VIEWS[viewOf(m)].label : '横（旧）'; }
+  function rowsOf(m) {
+    if ((VIEWS[viewOf(m)] || {}).side) {
+      return [['頭の前後ずれ（目安）', m.headFwd, 2, ''], ['上半身の傾き（＋が前）', m.lean, 1, '°']];
+    }
+    if (viewOf(m) === 'oldSide') return [['頭の前後ずれ（目安）', m.headFwd, 2, '']];
+    return [['肩の傾き', m.shoulderTilt, 1, '°'], ['骨盤の傾き', m.hipTilt, 1, '°']];
   }
 
   function showResult(m, comments, record) {
     const shown = record ? record.m : m;
-    const note = shown.sideView ? '（横向き）' : '（正面・後ろ）';
-    metricsEl.innerHTML =
-      '肩の傾き：' + shown.shoulderTilt.toFixed(1) + '°<br>' +
-      '骨盤の傾き：' + shown.hipTilt.toFixed(1) + '°<br>' +
-      '頭の前後ずれ（目安）：' + shown.headFwd.toFixed(2) + ' ' + note;
+    metricsEl.innerHTML = '向き：' + viewLabel(shown) + '<br>' +
+      rowsOf(shown).map(r => r[0] + '：' + r[1].toFixed(r[2]) + r[3]).join('<br>');
     const list = record ? record.comments : comments;
     commentsEl.innerHTML = list.map(t => '<div class="comment">' + escapeHtml(t) + '</div>').join('');
   }
@@ -220,29 +249,36 @@
   // ---- 描画 ----
   function drawOverlay(lm, W, H, m) {
     const p = (i) => ({ x: lm[i].x * W, y: lm[i].y * H });
+    const v = VIEWS[m.view];
+    if (v.side) {
+      const [ear, sh, hip, knee, ankle] = v.ids.map(p);
+      // くるぶしから真上に伸ばした基準線（点線）
+      ctx.setLineDash([12, 10]);
+      drawLine(ankle, { x: ankle.x, y: Math.min(ear.y, sh.y) - 30 }, 'rgba(255,255,255,0.8)', 3);
+      ctx.setLineDash([]);
+      drawLine(ear, sh, '#7ab8ff', 6);
+      drawLine(sh, hip, '#00e5a8', 6);
+      drawLine(hip, knee, '#ffb020', 6);
+      drawLine(knee, ankle, '#ffb020', 6);
+      [ear, sh, hip, knee, ankle].forEach(q => drawDot(q, '#ffffff'));
+      drawLabel('頭 ' + m.headFwd.toFixed(2), { x: ear.x + 20, y: ear.y - 20 }, '#7ab8ff');
+      drawLabel('上半身 ' + m.lean.toFixed(1) + '°', { x: sh.x + 20, y: (sh.y + hip.y) / 2 }, '#00e5a8');
+      return;
+    }
     const ls = p(LM.L_SH), rs = p(LM.R_SH), lh = p(LM.L_HIP), rh = p(LM.R_HIP);
     const le = p(LM.L_EAR), re = p(LM.R_EAR);
-    const shC = { x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2 };
     const hipC = { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 };
     const earC = { x: (le.x + re.x) / 2, y: (le.y + re.y) / 2 };
 
-    // 体の中心線（点線）
     ctx.setLineDash([12, 10]);
     drawLine(earC, hipC, 'rgba(255,255,255,0.8)', 3);
     ctx.setLineDash([]);
-    // 肩・骨盤のライン
     drawLine(ls, rs, '#00e5a8', 6);
     drawLine(lh, rh, '#ffb020', 6);
-    // 頭と肩の位置関係
-    drawLine(earC, shC, '#7ab8ff', 4);
-
     [ls, rs, lh, rh, le, re].forEach(q => drawDot(q, '#ffffff'));
 
     drawLabel('肩 ' + m.shoulderTilt.toFixed(1) + '°', { x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2 - 18 }, '#00e5a8');
     drawLabel('骨盤 ' + m.hipTilt.toFixed(1) + '°', { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 + 30 }, '#ffb020');
-    if (m.sideView) {
-      drawLabel('頭の前後ずれ ' + m.headFwd.toFixed(2), { x: earC.x + 20, y: earC.y - 20 }, '#7ab8ff');
-    }
   }
 
   function drawLine(a, b, color, width) {
@@ -298,7 +334,7 @@
 
     const store = loadStore();
     const list = store[name] || [];
-    const prev = list.length ? list[list.length - 1] : null;
+    const prev = list.slice().reverse().find(r => viewOf(r.m) === record.m.view) || null;
     list.push(record);
     while (list.length > MAX_PER_CLIENT) list.shift();
     store[name] = list;
@@ -308,7 +344,7 @@
     showResult(latest, comments, null);
     renderCompare(prev, record);
     renderHistory();
-    statusEl.textContent = '記録しました。「もう一度映す」で次のお客様へ進めます。';
+    statusEl.textContent = '記録しました。上の向きを選ぶと、続けて次の向きを撮れます。';
   }
 
   function resume() {
@@ -327,18 +363,20 @@
   }
 
   function renderCompare(prev, cur) {
+    const label = viewLabel(cur.m);
     if (!prev) {
-      compareEl.innerHTML = 'この方の初めての記録です。次回から比べられます。';
+      compareEl.innerHTML = '「' + label + '」の初めての記録です。次回から比べられます。';
       return;
     }
-    const diff = (a, b) => (b - a);
-    const sign = (v) => (v >= 0 ? '+' : '') + v.toFixed(1);
+    const before = rowsOf(prev.m);
     compareEl.innerHTML =
-      '<table><tr><th>項目</th><th>前回（' + fmtDate(prev.date) + '）</th><th>今回</th></tr>' +
-      '<tr><td>肩の傾き</td><td>' + prev.m.shoulderTilt.toFixed(1) + '°</td><td>' + cur.m.shoulderTilt.toFixed(1) + '°（' + sign(diff(prev.m.shoulderTilt, cur.m.shoulderTilt)) + '）</td></tr>' +
-      '<tr><td>骨盤の傾き</td><td>' + prev.m.hipTilt.toFixed(1) + '°</td><td>' + cur.m.hipTilt.toFixed(1) + '°（' + sign(diff(prev.m.hipTilt, cur.m.hipTilt)) + '）</td></tr>' +
-      '</table>' +
-      '<p class="note">※ 撮る角度や立ち位置が違うと数値が動くため、同じ向き・同じ距離で撮ると比べやすくなります。</p>';
+      '<table><tr><th>' + label + '</th><th>前回（' + fmtDate(prev.date) + '）</th><th>今回</th></tr>' +
+      rowsOf(cur.m).map((r, i) => {
+        const d = r[1] - before[i][1];
+        return '<tr><td>' + r[0] + '</td><td>' + before[i][1].toFixed(r[2]) + r[3] + '</td><td>' +
+          r[1].toFixed(r[2]) + r[3] + '（' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + '）</td></tr>';
+      }).join('') +
+      '</table><p class="note">※ 撮る距離や立ち位置が違うと数値が動くため、同じ条件で撮ると比べやすくなります。</p>';
   }
 
   function renderHistory() {
@@ -360,7 +398,7 @@
       });
       fig.appendChild(img);
       const cap = document.createElement('figcaption');
-      cap.textContent = fmtDate(r.date);
+      cap.textContent = viewLabel(r.m) + ' ' + fmtDate(r.date);
       fig.appendChild(cap);
       histEl.appendChild(fig);
     });
@@ -371,6 +409,13 @@
   }
 
   // ---- イベント ----
+  const viewButtons = document.querySelectorAll('#views button');
+  viewButtons.forEach(b => b.addEventListener('click', () => {
+    currentView = b.dataset.view;
+    viewButtons.forEach(x => x.classList.toggle('sel', x === b));
+    latest = null; // 前の向きの解析結果を記録しない
+    if (running) resume();
+  }));
   startBtn.addEventListener('click', startCamera);
   shootBtn.addEventListener('click', shoot);
   resumeBtn.addEventListener('click', resume);
