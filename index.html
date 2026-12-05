@@ -64,7 +64,8 @@
 
   <section class="card">
     <label class="note" for="name">お客様のお名前（記録を分けるため・必須）</label>
-    <input id="name" type="text" placeholder="例: 山田 花子様">
+    <input id="name" type="text" placeholder="例: 山田 花子様" list="names" autocomplete="off">
+    <datalist id="names"></datalist>
 
     <h3>解析結果</h3>
     <div id="metrics" class="metric note">まだ撮影していません。</div>
@@ -76,6 +77,12 @@
     <h3>このお客様の記録</h3>
     <div id="hist" class="hist"></div>
     <button id="clearBtn" class="sub">このお客様の記録を消す</button>
+
+    <h3>記録の控え（全員分）</h3>
+    <button id="exportBtn" type="button">控えを書き出す</button>
+    <button id="importBtn" type="button" class="sub">控えを読み込む</button>
+    <input id="importFile" type="file" accept=".json,application/json" hidden>
+    <p id="backupStatus" class="note">控えには、お客様のお名前と写真が入ります。人に送らないでください。</p>
   </section>
 </main>
 
@@ -555,6 +562,102 @@
     return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
+  // ---- 控えの書き出し・読み込み ----
+  const backupEl = document.getElementById('backupStatus');
+  const importFile = document.getElementById('importFile');
+
+  async function allRecords() {
+    const db = await openDb();
+    const names = await request(clients(db, 'readonly').getAllKeys());
+    const data = {};
+    for (const n of names) data[n] = await getList(n);
+    return data;
+  }
+
+  async function exportBackup() {
+    try {
+      const data = await allRecords();
+      const count = Object.values(data).reduce((a, l) => a + l.length, 0);
+      if (!count) { backupEl.textContent = '書き出す記録がありません。'; return; }
+      const d = new Date();
+      const stamp = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+      const name = '姿勢分析の控え_' + stamp + '.json';
+      const out = new File([JSON.stringify({ app: 'posture-analysis', version: 1, clients: data })], name, { type: 'application/json' });
+      const done = () => { backupEl.textContent = count + '件の控えを書き出しました。保存先を確かめてください。'; };
+      // iPhone は共有の画面から「ファイルに保存」を選ぶ。使えない端末はダウンロード
+      if (navigator.canShare && navigator.canShare({ files: [out] })) {
+        try { await navigator.share({ files: [out] }); done(); return; }
+        catch (e) {
+          if (e.name === 'AbortError') { backupEl.textContent = '書き出しをやめました。'; return; }
+        }
+      }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(out);
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      done();
+    } catch (e) {
+      backupEl.textContent = '書き出せませんでした（' + e.message + '）。';
+    }
+  }
+
+  // 読み込みは「足すだけ」。今ある記録は消さず、同じ日時の記録は重ねない
+  async function importBackup(f) {
+    try {
+      const json = JSON.parse(await f.text());
+      if (json.app !== 'posture-analysis' || !json.clients) throw new Error('このアプリの控えではありません');
+      let added = 0;
+      for (const [name, list] of Object.entries(json.clients)) {
+        const now = await getList(name);
+        const have = new Set(now.map(r => r.date));
+        const fresh = list.filter(r => r && r.date && r.m && Array.isArray(r.comments) && r.thumb && !have.has(r.date));
+        if (!fresh.length) continue;
+        await putList(name, now.concat(fresh).sort((a, b) => a.date.localeCompare(b.date)));
+        added += fresh.length;
+      }
+      backupEl.textContent = added ? added + '件の記録を読み込みました。' : '新しく足す記録はありませんでした。';
+      // お客様が一人だけの控えは、お名前を自動で入れる
+      const names = Object.keys(json.clients);
+      if (!nameEl.value.trim() && names.length === 1) nameEl.value = names[0];
+      shownRecord = null;
+      await renderNames();
+      await renderHistory();
+      if (nameEl.value.trim()) await showLatestCompare();
+      else backupEl.textContent += ' お名前を選ぶと比較が出ます。';
+    } catch (e) {
+      backupEl.textContent = '読み込めませんでした（' + e.message + '）。';
+    }
+  }
+
+  document.getElementById('exportBtn').addEventListener('click', exportBackup);
+  document.getElementById('importBtn').addEventListener('click', () => importFile.click());
+  importFile.addEventListener('change', async () => {
+    if (importFile.files[0]) await importBackup(importFile.files[0]);
+    importFile.value = '';
+  });
+
+  // 保存済みのお名前を入力欄の候補にする
+  async function renderNames() {
+    const db = await openDb();
+    const names = await request(clients(db, 'readonly').getAllKeys());
+    document.getElementById('names').innerHTML = names.map(n => '<option value="' + escapeHtml(n) + '"></option>').join('');
+  }
+
+  // 撮らなくても、直近の記録とその前の記録を並べて見せる
+  async function showLatestCompare() {
+    const name = nameEl.value.trim();
+    const list = name ? await getList(name) : [];
+    if (!list.length) {
+      compareEl.innerHTML = 'このお名前の記録はまだありません。';
+      return;
+    }
+    // 前の記録がある向きを優先する
+    const newest = list.slice().reverse();
+    const last = newest.find(r => previousOf(list, r)) || newest[0];
+    renderCompare(previousOf(list, last), last);
+  }
+
   // ---- イベント ----
   const viewButtons = document.querySelectorAll('#views button');
   viewButtons.forEach(b => b.addEventListener('click', () => {
@@ -574,7 +677,7 @@
   startBtn.addEventListener('click', startCamera);
   shootBtn.addEventListener('click', shoot);
   resumeBtn.addEventListener('click', resume);
-  nameEl.addEventListener('change', () => { shownRecord = null; renderHistory(); });
+  nameEl.addEventListener('change', () => { shownRecord = null; renderHistory(); showLatestCompare(); });
   clearBtn.addEventListener('click', async () => {
     const name = nameEl.value.trim();
     if (!name) { alert('お名前を入れてください。'); return; }
@@ -584,6 +687,7 @@
     renderHistory();
   });
   renderHistory();
+  renderNames();
 })();
 </script>
 </body>
