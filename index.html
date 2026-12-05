@@ -34,7 +34,7 @@
   .photos{display:flex;gap:8px;margin-bottom:8px;align-items:flex-start}
   .photos figure{margin:0;flex:1;min-width:0;text-align:center;font-size:12px;color:#555}
   .photos img{width:100%;border-radius:6px;display:block}
-  #motions button{flex:1 0 22%}
+  #motions button{flex:1 0 45%}#motions small{display:block;font-size:11px;opacity:.75;margin-top:2px}
   [hidden]{display:none !important}
   button svg{width:1.35em;height:1.35em;vertical-align:-.32em;margin-right:6px}
   .actions{display:grid;grid-template-columns:1fr 1.4fr 1fr;gap:8px;margin:8px 0}
@@ -68,16 +68,16 @@
       <button type="button" data-view="face">顔</button>
     </div>
     <div id="motions" class="views" hidden>
-      <button type="button" data-motion="banzaiSide" class="sel">前から万歳</button>
-      <button type="button" data-motion="banzai">横から万歳</button>
-      <button type="button" data-motion="keppatsu">結髪</button>
-      <button type="button" data-motion="kettai">結帯</button>
-      <button type="button" data-motion="flex">前屈</button>
-      <button type="button" data-motion="ext">後屈</button>
-      <button type="button" data-motion="bendR">側屈 右</button>
-      <button type="button" data-motion="bendL">側屈 左</button>
-      <button type="button" data-motion="rotR">回旋 右</button>
-      <button type="button" data-motion="rotL">回旋 左</button>
+      <button type="button" data-motion="banzaiSide" class="sel">腕を前に上げる<small>横から撮る</small></button>
+      <button type="button" data-motion="banzai">腕を横に上げる<small>正面から撮る</small></button>
+      <button type="button" data-motion="keppatsu">結髪<small>正面から撮る</small></button>
+      <button type="button" data-motion="kettai">結帯<small>後ろから撮る</small></button>
+      <button type="button" data-motion="flex">前屈<small>横から撮る</small></button>
+      <button type="button" data-motion="ext">後屈<small>横から撮る</small></button>
+      <button type="button" data-motion="bendR">側屈 右<small>正面から撮る</small></button>
+      <button type="button" data-motion="bendL">側屈 左<small>正面から撮る</small></button>
+      <button type="button" data-motion="rotR">回旋 右<small>正面から撮る</small></button>
+      <button type="button" data-motion="rotL">回旋 左<small>正面から撮る</small></button>
     </div>
     <div id="sides" class="views" hidden>
       <button type="button" data-side="right" class="sel">右側をカメラへ</button>
@@ -151,8 +151,8 @@
   };
   // 動きの検査。side の付くものは、右側・左側のどちらをカメラに向けるかを選ぶ
   const MOTIONS = {
-    banzai: { label: '横から万歳', guide: '正面を向き、両腕を体の横からできるところまで上げて止めてもらう。' },
-    banzaiSide: { label: '前から万歳', side: true, guide: '横を向き、カメラ側の腕を体の前からできるところまで上げて止めてもらう。' },
+    banzai: { label: '腕を横に上げる', guide: '正面を向き、両腕を体の横からできるところまで上げて止めてもらう。' },
+    banzaiSide: { label: '腕を前に上げる', side: true, guide: '横を向き、カメラ側の腕を体の前からできるところまで上げて止めてもらう。' },
     keppatsu: { label: '結髪', guide: '正面を向き、手を頭の後ろへ回して肘を開いて止めてもらう。' },
     kettai: { label: '結帯', guide: '後ろを向き、手を背中の上の方へ回して止めてもらう。' },
     flex: { label: '前屈', side: true, guide: '横を向き、膝を伸ばして前に曲げて止めてもらう。' },
