@@ -2,6 +2,8 @@
 <html lang="ja">
 <head>
 <meta charset="UTF-8">
+<!-- 通信先の決まり（CSP）：部品の配布元（jsDelivr・Google）以外への通信をブラウザに止めさせる -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; connect-src https://cdn.jsdelivr.net https://storage.googleapis.com; style-src 'unsafe-inline'; img-src data: blob:; media-src blob: mediastream:; worker-src blob:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>姿勢分析（院内用）</title>
 <style>
