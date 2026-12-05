@@ -34,6 +34,8 @@
   .photos{display:flex;gap:8px;margin-bottom:8px;align-items:flex-start}
   .photos figure{margin:0;flex:1;min-width:0;text-align:center;font-size:12px;color:#555}
   .photos img{width:100%;border-radius:6px;display:block}
+  #motions button{flex:1 0 22%}
+  [hidden]{display:none !important}
   table{width:100%;border-collapse:collapse;font-size:14px}
   td,th{border-bottom:1px solid #eee;padding:6px 4px;text-align:left}
 </style>
@@ -42,6 +44,10 @@
 <header><h1>姿勢分析（院内用）</h1></header>
 <main>
   <section class="card">
+    <div id="modes" class="views">
+      <button type="button" data-mode="posture" class="sel">姿勢</button>
+      <button type="button" data-mode="motion">動き</button>
+    </div>
     <div id="postures" class="views">
       <button type="button" data-sit="" class="sel">立位</button>
       <button type="button" data-sit="1">座位</button>
@@ -52,6 +58,22 @@
       <button type="button" data-view="right">右側面</button>
       <button type="button" data-view="left">左側面</button>
       <button type="button" data-view="face">顔</button>
+    </div>
+    <div id="motions" class="views" hidden>
+      <button type="button" data-motion="banzaiSide" class="sel">前から万歳</button>
+      <button type="button" data-motion="banzai">横から万歳</button>
+      <button type="button" data-motion="keppatsu">結髪</button>
+      <button type="button" data-motion="kettai">結帯</button>
+      <button type="button" data-motion="flex">前屈</button>
+      <button type="button" data-motion="ext">後屈</button>
+      <button type="button" data-motion="bendR">側屈 右</button>
+      <button type="button" data-motion="bendL">側屈 左</button>
+      <button type="button" data-motion="rotR">回旋 右</button>
+      <button type="button" data-motion="rotL">回旋 左</button>
+    </div>
+    <div id="sides" class="views" hidden>
+      <button type="button" data-side="right" class="sel">右側をカメラへ</button>
+      <button type="button" data-side="left">左側をカメラへ</button>
     </div>
     <div id="stage"><canvas id="view" width="1280" height="720"></canvas></div>
     <video id="video" playsinline muted></video>
@@ -117,6 +139,26 @@
     left: { label: '左側面', side: true, dir: -1, ids: [7, 11, 23, 25, 27] },
     face: { label: '顔', face: true }
   };
+  // 動きの検査。side の付くものは、右側・左側のどちらをカメラに向けるかを選ぶ
+  const MOTIONS = {
+    banzai: { label: '横から万歳', guide: '正面を向き、両腕を体の横からできるところまで上げて止めてもらう。' },
+    banzaiSide: { label: '前から万歳', side: true, guide: '横を向き、カメラ側の腕を体の前からできるところまで上げて止めてもらう。' },
+    keppatsu: { label: '結髪', guide: '正面を向き、手を頭の後ろへ回して肘を開いて止めてもらう。' },
+    kettai: { label: '結帯', guide: '後ろを向き、手を背中の上の方へ回して止めてもらう。' },
+    flex: { label: '前屈', side: true, guide: '横を向き、膝を伸ばして前に曲げて止めてもらう。' },
+    ext: { label: '後屈', side: true, guide: '横を向き、後ろへ反って止めてもらう。支えられる位置で。' },
+    bendR: { label: '側屈 右', guide: '正面を向き、お客様の右へ体を倒して止めてもらう。' },
+    bendL: { label: '側屈 左', guide: '正面を向き、お客様の左へ体を倒して止めてもらう。' },
+    rotR: { label: '回旋 右', guide: '正面を向き、足はそのまま、体を右へねじって止めてもらう。' },
+    rotL: { label: '回旋 左', guide: '正面を向き、足はそのまま、体を左へねじって止めてもらう。' }
+  };
+  Object.keys(MOTIONS).forEach((id) => {
+    const mo = MOTIONS[id];
+    if (!mo.side) { VIEWS[id] = { label: mo.label, motion: id }; return; }
+    VIEWS[id + '_right'] = { label: mo.label + '・右側', motion: id, dir: 1, arm: [12, 14, 16, 20, 24] };
+    VIEWS[id + '_left'] = { label: mo.label + '・左側', motion: id, dir: -1, arm: [11, 13, 15, 19, 23] };
+  });
+  let mode = 'posture', postureView = 'front', motion = 'banzaiSide', motionSide = 'right';
   let currentView = 'front';
   let sitting = false; // 座位（顔には使わない）
 
@@ -152,11 +194,13 @@
     };
   }
   const pose = makeReader('PoseLandmarker', 'pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task',
-    { numPoses: 1 }, (r) => ({ poseLandmarks: r.landmarks[0] }));
+    { numPoses: 1 }, (r) => ({ poseLandmarks: r.landmarks[0], world: r.worldLandmarks && r.worldLandmarks[0] }));
   const faceReader = makeReader('FaceLandmarker', 'face_landmarker/face_landmarker/float16/1/face_landmarker.task',
     { numFaces: 1 }, (r) => ({ multiFaceLandmarks: r.faceLandmarks }));
   function getFaceMesh() { return faceReader; }
   function guideText() {
+    const v = VIEWS[currentView];
+    if (v.motion) return (sitting ? '（座位）' : '') + MOTIONS[v.motion].guide + '全身が入るように映してください。';
     if (VIEWS[currentView].face) return '解析中です。顔を正面から大きく映してください。';
     return sitting
       ? '解析中です。座った姿を、頭から足先まで入るように映してください。'
@@ -212,8 +256,10 @@
     if (isFaceResult !== !!VIEWS[currentView].face) return;
     const lm = isFaceResult ? res.multiFaceLandmarks && res.multiFaceLandmarks[0] : res.poseLandmarks;
     if (lm) {
-      latest = isFaceResult ? computeFace(lm, W, H) : computeMetrics(lm, W, H);
+      latest = isFaceResult ? computeFace(lm, W, H)
+        : VIEWS[currentView].motion ? computeMotion(lm, res.world, W, H) : computeMetrics(lm, W, H);
       if (isFaceResult) drawFace(lm, W, H, latest);
+      else if (VIEWS[currentView].motion) drawMotion(lm, W, H, latest);
       else drawOverlay(lm, W, H, latest);
       showResult(latest, makeComments(latest), null);
     } else {
@@ -221,6 +267,109 @@
       metricsEl.textContent = isFaceResult ? '顔が映っていません。' : 'お客様が映っていません。';
       commentsEl.innerHTML = '';
     }
+  }
+
+  // ---- 動きの解析 ----
+  // 角度や高さは写真の上の見え方からの目安。回旋だけは奥行きの推定を使う（参考値）
+  const ARMS = [[11, 13, 15, 19, 23], [12, 14, 16, 20, 24]]; // 肩・肘・手首・指・腰
+
+  function between(a, o, b) { // o を頂点にした a-o-b の角度（0〜180）
+    const x1 = a.x - o.x, y1 = a.y - o.y, x2 = b.x - o.x, y2 = b.y - o.y;
+    return Math.abs(Math.atan2(x1 * y2 - y1 * x2, x1 * x2 + y1 * y2)) * 180 / Math.PI;
+  }
+  // お客様から見た右腕・左腕に並べる（後ろ姿は画面の左右がそのまま）
+  function armsByClient(p, fromBack) {
+    const list = ARMS.slice().sort((a, b) => p(a[0]).x - p(b[0]).x);
+    return fromBack ? { right: list[1], left: list[0] } : { right: list[0], left: list[1] };
+  }
+  // 腕の上がり＝胴の下向きの線と上腕の角度（下ろすと0°、真上で180°）
+  function armUp(p, ids) {
+    const sh = p(ids[0]), hip = p(ids[4]);
+    return between(hip, sh, p(ids[1]));
+  }
+
+  function computeMotion(lm, world, W, H) {
+    const p = (i) => ({ x: lm[i].x * W, y: lm[i].y * H });
+    const v = VIEWS[currentView], id = v.motion;
+    const mid = (a, b) => ({ x: (p(a).x + p(b).x) / 2, y: (p(a).y + p(b).y) / 2 });
+    const shC = mid(11, 12), hipC = mid(23, 24);
+    const torso = Math.hypot(shC.x - hipC.x, shC.y - hipC.y) || 1;
+    let rows = [], used = [11, 12, 23, 24];
+
+    if (id === 'banzai' || id === 'keppatsu' || id === 'kettai') {
+      const arms = armsByClient(p, id === 'kettai');
+      const both = [['右', arms.right], ['左', arms.left]];
+      used = used.concat(13, 14, 15, 16);
+      both.forEach(([name, a]) => {
+        if (id === 'banzai') rows.push([name + '腕の上がり', armUp(p, a), 0, '°']);
+        if (id === 'keppatsu') {
+          const head = mid(7, 8), wr = p(a[2]);
+          rows.push([name + '肘の上がり', armUp(p, a), 0, '°']);
+          rows.push([name + '手と頭の距離（胴比）', Math.hypot(wr.x - head.x, wr.y - head.y) / torso * 100, 0, '％']);
+        }
+        if (id === 'kettai') rows.push([name + '手首の高さ（腰0・肩100）', (hipC.y - p(a[2]).y) / torso * 100, 0, '']);
+      });
+    } else if (id === 'banzaiSide') {
+      used = v.arm.slice(0, 3);
+      rows = [['腕の上がり', armUp(p, v.arm), 0, '°']];
+    } else if (id === 'flex' || id === 'ext') {
+      const sh = p(v.arm[0]), hip = p(v.arm[4]);
+      used = [v.arm[0], v.arm[4]];
+      const lean = Math.atan2((sh.x - hip.x) * v.dir, hip.y - sh.y) * 180 / Math.PI; // 正＝前
+      rows = [[id === 'flex' ? '上半身の前への曲がり' : '上半身の後ろへの反り', id === 'flex' ? lean : -lean, 0, '°']];
+      if (id === 'flex') {
+        const ankle = p(v.arm[4] === 24 ? 28 : 27);
+        const len = Math.hypot(sh.x - hip.x, sh.y - hip.y) || 1;
+        used.push(v.arm[3]);
+        rows.push(['指先からくるぶしの高さ（胴比）', (ankle.y - p(v.arm[3]).y) / len * 100, 0, '％']);
+      }
+    } else if (id === 'bendR' || id === 'bendL') {
+      // 正面では、お客様の右は画面の左
+      const sign = id === 'bendR' ? -1 : 1;
+      rows = [['体の傾き', Math.atan2((shC.x - hipC.x) * sign, hipC.y - shC.y) * 180 / Math.PI, 0, '°']];
+    } else if (world) {
+      const twist = (r, l) => Math.atan2(world[r].z - world[l].z, Math.abs(world[l].x - world[r].x)) * 180 / Math.PI;
+      const t = twist(12, 11) - twist(24, 23); // 正＝右へのねじり
+      rows = [['腰に対する肩のねじれ（参考値）', id === 'rotR' ? t : -t, 0, '°']];
+    }
+    const unclear = used.some(i => lm[i].visibility !== undefined && lm[i].visibility < 0.5);
+    return { view: currentView, sit: sitting, rows: rows, unclear: unclear };
+  }
+
+  function motionComments(m) {
+    const c = [];
+    const id = VIEWS[m.view].motion;
+    if (m.unclear) c.push('※ 体の一部がよく見えていません。全身を映して撮り直してください。');
+    if (id === 'banzai' || id === 'kettai') {
+      const d = m.rows[0][1] - m.rows[1][1];
+      const gap = id === 'banzai' ? 10 : 15;
+      c.push(Math.abs(d) >= gap
+        ? (d < 0 ? '右' : '左') + 'の方が' + (id === 'banzai' ? '上がりにくい' : '手が上まで届きにくい') + '傾向があります（目安）。'
+        : '左右の差は小さめです（目安）。');
+    }
+    if (id === 'rotR' || id === 'rotL') c.push('※ ねじりはカメラ1台の推定のため、ぶれが大きい参考値です。');
+    c.push('痛みの出る手前で止めて撮ってください。');
+    return c;
+  }
+
+  function drawMotion(lm, W, H, m) {
+    const p = (i) => ({ x: lm[i].x * W, y: lm[i].y * H });
+    const v = VIEWS[m.view];
+    const arms = v.arm ? [v.arm] : ARMS;
+    if (!v.arm) {
+      drawLine(p(11), p(12), '#00e5a8', 5);
+      drawLine(p(23), p(24), '#00e5a8', 5);
+    }
+    arms.forEach((a) => {
+      drawLine(p(a[0]), p(a[1]), '#7ab8ff', 6);
+      drawLine(p(a[1]), p(a[2]), '#7ab8ff', 6);
+      drawLine(p(a[0]), p(a[4]), '#00e5a8', 6);
+      const knee = a[4] + 2;
+      drawLine(p(a[4]), p(knee), '#ffb020', 5);
+      drawLine(p(knee), p(knee + 2), '#ffb020', 5);
+      [a[0], a[1], a[2], a[4]].forEach(i => drawDot(p(i), '#ffffff'));
+    });
+    m.rows.forEach((r, i) => drawLabel(r[0].replace(/（.*）/, '') + ' ' + r[1].toFixed(r[2]) + r[3], { x: 16, y: 40 + i * 36 }, '#ffffff'));
   }
 
   // ---- 顔の解析 ----
@@ -311,6 +460,7 @@
 
   function makeComments(m) {
     if (VIEWS[m.view].face) return faceComments(m);
+    if (VIEWS[m.view].motion) return motionComments(m);
     const c = [];
     if (VIEWS[m.view].side) {
       if (!m.looksSide) c.push('※ 体が真横を向いていないようです。向きを整えて撮り直してください。');
@@ -339,6 +489,7 @@
   function viewLabel(m) { return (VIEWS[viewOf(m)] ? VIEWS[viewOf(m)].label : '横（旧）') + (m.sit ? '・座位' : ''); }
   function groupOf(m) { return viewOf(m) + (m.sit ? '-sit' : ''); } // 比べるのは同じ組どうし
   function rowsOf(m) {
+    if (m.rows) return m.rows;
     if (viewOf(m) === 'face') {
       return [['目の線の傾き', m.eyeTilt, 1, '°'], ['眉の左右差', m.browDiff, 1, '°'],
         ['口角の左右差', m.mouthDiff, 1, '°'], ['あごの中心ずれ', m.chinShift, 1, '％']];
@@ -353,7 +504,7 @@
   function showResult(m, comments, record) {
     const shown = record ? record.m : m;
     metricsEl.innerHTML = '向き：' + viewLabel(shown) + '<br>' +
-      rowsOf(shown).map(r => r[0] + '：' + r[1].toFixed(r[2]) + r[3]).join('<br>');
+      rowsOf(shown).map(r => escapeHtml(r[0] + '：' + r[1].toFixed(r[2]) + r[3])).join('<br>');
     const list = record ? record.comments : comments;
     commentsEl.innerHTML = list.map(t => '<div class="comment">' + escapeHtml(t) + '</div>').join('');
   }
@@ -520,8 +671,8 @@
       '<table><tr><th>' + label + '</th><th>前回</th><th>今回</th></tr>' +
       rowsOf(cur.m).map((r, i) => {
         const d = r[1] - before[i][1];
-        return '<tr><td>' + r[0] + '</td><td>' + before[i][1].toFixed(r[2]) + r[3] + '</td><td>' +
-          r[1].toFixed(r[2]) + r[3] + '（' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + '）</td></tr>';
+        return '<tr><td>' + escapeHtml(r[0]) + '</td><td>' + before[i][1].toFixed(r[2]) + escapeHtml(r[3]) + '</td><td>' +
+          r[1].toFixed(r[2]) + escapeHtml(r[3]) + '（' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + '）</td></tr>';
       }).join('') +
       '</table><p class="note">※ 撮る距離や立ち位置が違うと数値が動くため、同じ条件で撮ると比べやすくなります。</p>';
   }
@@ -659,14 +810,30 @@
   }
 
   // ---- イベント ----
-  const viewButtons = document.querySelectorAll('#views button');
-  viewButtons.forEach(b => b.addEventListener('click', () => {
-    currentView = b.dataset.view;
-    document.getElementById('postures').style.display = VIEWS[currentView].face ? 'none' : 'flex';
-    viewButtons.forEach(x => x.classList.toggle('sel', x === b));
+  const $id = (x) => document.getElementById(x);
+  function applyView() {
+    currentView = mode === 'posture' ? postureView
+      : MOTIONS[motion].side ? motion + '_' + motionSide : motion;
+    $id('views').hidden = mode !== 'posture';
+    $id('motions').hidden = mode !== 'motion';
+    $id('sides').hidden = !(mode === 'motion' && MOTIONS[motion].side);
+    $id('postures').hidden = !!VIEWS[currentView].face;
     latest = null; // 前の向きの解析結果を記録しない
     if (running) resume();
-  }));
+    else statusEl.textContent = '「カメラを開始」を押してください。' + (mode === 'motion' ? MOTIONS[motion].guide : '');
+  }
+  function choose(group, key, set) {
+    const buttons = document.querySelectorAll('#' + group + ' button');
+    buttons.forEach(b => b.addEventListener('click', () => {
+      set(b.dataset[key]);
+      buttons.forEach(x => x.classList.toggle('sel', x === b));
+      applyView();
+    }));
+  }
+  choose('modes', 'mode', v => { mode = v; });
+  choose('views', 'view', v => { postureView = v; });
+  choose('motions', 'motion', v => { motion = v; });
+  choose('sides', 'side', v => { motionSide = v; });
   const postureButtons = document.querySelectorAll('#postures button');
   postureButtons.forEach(b => b.addEventListener('click', () => {
     sitting = !!b.dataset.sit;
