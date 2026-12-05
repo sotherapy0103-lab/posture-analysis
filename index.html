@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>姿勢分析（院内用）</title>
+<style>
+  body{font-family:"Yu Gothic UI","Meiryo",sans-serif;margin:0;background:#f4f6f5;color:#222}
+  header{background:#2f4f4f;color:#fff;padding:12px 16px}
+  header h1{font-size:18px;margin:0}
+  main{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(280px,1fr);gap:16px;padding:16px;max-width:1200px;margin:auto}
+  @media (max-width:820px){main{grid-template-columns:1fr}}
+  .card{background:#fff;border-radius:10px;padding:12px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+  #stage{position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:8px;overflow:hidden}
+  #view{width:100%;height:100%;display:block}
+  video{display:none}
+  button{font-size:16px;padding:10px 14px;border:0;border-radius:8px;background:#2f4f4f;color:#fff;cursor:pointer;margin:6px 6px 6px 0}
+  button.sub{background:#8aa39c}
+  button:disabled{background:#bbb;cursor:default}
+  input[type=text]{font-size:16px;padding:8px;width:100%;box-sizing:border-box;border:1px solid #bbb;border-radius:6px;margin-top:4px}
+  .note{font-size:12px;color:#666;line-height:1.6}
+  .metric{font-size:15px;line-height:1.9}
+  .comment{background:#fff8e6;border-left:4px solid #e0a800;padding:8px 10px;margin:6px 0;border-radius:4px;font-size:14px;line-height:1.7}
+  .hist{display:flex;gap:8px;overflow-x:auto;margin-top:8px;padding-bottom:4px}
+  .hist figure{margin:0;flex:0 0 auto;text-align:center;font-size:11px;color:#555}
+  .hist img{height:90px;border-radius:6px;cursor:pointer;border:2px solid transparent;display:block}
+  .hist img.sel{border-color:#2f4f4f}
+  .warn{background:#fdecea;color:#7a1f1f;padding:8px 10px;border-radius:6px;font-size:13px;line-height:1.6;margin-top:8px}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  td,th{border-bottom:1px solid #eee;padding:6px 4px;text-align:left}
+</style>
+</head>
+<body>
+<header><h1>姿勢分析（院内用）</h1></header>
+<main>
+  <section class="card">
+    <div id="stage"><canvas id="view" width="1280" height="720"></canvas></div>
+    <video id="video" playsinline muted></video>
+    <p id="status" class="note">「カメラを開始」を押し、お客様を全身が入るように映してください。</p>
+    <button id="startBtn">カメラを開始</button>
+    <button id="shootBtn" class="sub" disabled>撮影して記録</button>
+    <button id="resumeBtn" class="sub" disabled>もう一度映す</button>
+    <div class="warn">この解析は目安です。医療上の診断ではありません。カメラの角度や明るさで結果が変わります。写真と記録は、この端末の中だけに保存されます。</div>
+  </section>
+
+  <section class="card">
+    <label class="note" for="name">お客様のお名前（記録を分けるため・必須）</label>
+    <input id="name" type="text" placeholder="例: 山田 花子様">
+
+    <h3>解析結果</h3>
+    <div id="metrics" class="metric note">まだ撮影していません。</div>
+    <div id="comments"></div>
+
+    <h3>前回との比較</h3>
+    <div id="compare" class="note">お名前を入れて撮影すると、前回の記録と比べられます。</div>
+
+    <h3>このお客様の記録</h3>
+    <div id="hist" class="hist"></div>
+    <button id="clearBtn" class="sub">このお客様の記録を消す</button>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+<script>
+(function () {
+  // ---- 設定 ----
+  const LM = { NOSE: 0, L_EAR: 7, R_EAR: 8, L_SH: 11, R_SH: 12, L_HIP: 23, R_HIP: 24 };
+  const STORE_KEY = 'posture-records-v1';
+  const MAX_PER_CLIENT = 30;
+
+  // ---- 要素 ----
+  const view = document.getElementById('view');
+  const ctx = view.getContext('2d');
+  const video = document.getElementById('video');
+  const statusEl = document.getElementById('status');
+  const startBtn = document.getElementById('startBtn');
+  const shootBtn = document.getElementById('shootBtn');
+  const resumeBtn = document.getElementById('resumeBtn');
+  const nameEl = document.getElementById('name');
+  const metricsEl = document.getElementById('metrics');
+  const commentsEl = document.getElementById('comments');
+  const compareEl = document.getElementById('compare');
+  const histEl = document.getElementById('hist');
+  const clearBtn = document.getElementById('clearBtn');
+
+  // ---- 状態 ----
+  let running = false, busy = false, frozen = false;
+  let latest = null;      // 最新フレームの解析結果
+  let shownRecord = null; // 履歴から選んだ記録
+
+  // ---- MediaPipe Pose ----
+  const pose = new Pose({
+    locateFile: (f) => 'https://cdn.jsdelivr.net/npm/@mediapipe/pose/' + f
+  });
+  pose.setOptions({
+    modelComplexity: 1,
+    smoothLandmarks: true,
+    minDetectionConfidence: 0.5,
+    minTrackingConfidence: 0.5
+  });
+  pose.onResults(onResults);
+
+  // ---- カメラ ----
+  async function startCamera() {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: 1280, height: 720 }, audio: false
+      });
+      video.srcObject = stream;
+      await video.play();
+      running = true;
+      frozen = false;
+      shootBtn.disabled = false;
+      resumeBtn.disabled = true;
+      startBtn.disabled = true;
+      statusEl.textContent = '解析中です。お客様を全身が入るように映してください。';
+      loop();
+    } catch (e) {
+      statusEl.textContent = 'カメラを開けませんでした（' + e.message + '）。ブラウザのカメラ許可を確認してください。';
+    }
+  }
+
+  async function loop() {
+    if (!running) return;
+    if (!frozen && !busy && video.readyState >= 2) {
+      busy = true;
+      try { await pose.send({ image: video }); } catch (e) { /* 次のフレームで再試行 */ }
+      busy = false;
+    }
+    requestAnimationFrame(loop);
+  }
+
+  // ---- 解析 ----
+  function onResults(res) {
+    if (frozen) return;
+    const W = view.width, H = view.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(res.image, 0, 0, W, H);
+    if (res.poseLandmarks) {
+      latest = computeMetrics(res.poseLandmarks, W, H);
+      drawOverlay(res.poseLandmarks, W, H, latest);
+      showResult(latest, makeComments(latest), null);
+    } else {
+      latest = null;
+      metricsEl.textContent = 'お客様が映っていません。';
+      commentsEl.innerHTML = '';
+    }
+  }
+
+  function angleDeg(a, b) {
+    let d = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
+    if (d > 90) d -= 180;
+    if (d < -90) d += 180;
+    return d; // 0 が水平。正の値は画面の右側が下がっている
+  }
+
+  function computeMetrics(lm, W, H) {
+    const p = (i) => ({ x: lm[i].x * W, y: lm[i].y * H });
+    const ls = p(LM.L_SH), rs = p(LM.R_SH), lh = p(LM.L_HIP), rh = p(LM.R_HIP);
+    const le = p(LM.L_EAR), re = p(LM.R_EAR);
+    const shC = { x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2 };
+    const hipC = { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 };
+    const earC = { x: (le.x + re.x) / 2, y: (le.y + re.y) / 2 };
+    const torso = Math.hypot(shC.x - hipC.x, shC.y - hipC.y) || 1;
+    const shoulderW = Math.hypot(ls.x - rs.x, ls.y - rs.y);
+    const sideView = (shoulderW / torso) < 0.35; // 肩幅が狭い＝横向き
+    return {
+      shoulderTilt: angleDeg(ls, rs),
+      hipTilt: angleDeg(lh, rh),
+      headFwd: Math.abs(earC.x - shC.x) / torso, // 横向き時の頭の前後ずれ（胴の長さで割った目安）
+      sideView: sideView
+    };
+  }
+
+  function makeComments(m) {
+    const c = [];
+    const a = Math.abs(m.shoulderTilt);
+    if (a >= 3) {
+      c.push('肩の高さに左右差の傾向があります（約' + a.toFixed(1) + '°）。' +
+        (m.shoulderTilt > 0 ? '画面の右側' : '画面の左側') + 'の肩がやや下がって見えます。');
+    } else {
+      c.push('肩のラインはほぼ水平です。');
+    }
+    const h = Math.abs(m.hipTilt);
+    if (h >= 3) {
+      c.push('骨盤のラインに左右差の傾向があります（約' + h.toFixed(1) + '°）。' +
+        (m.hipTilt > 0 ? '画面の右側' : '画面の左側') + 'が下がって見えます。');
+    } else {
+      c.push('骨盤のラインはほぼ水平です。');
+    }
+    if (m.sideView) {
+      c.push(m.headFwd >= 0.25
+        ? '横向きで見ると、頭が肩より前に出ている傾向があります（目安）。'
+        : '横向きで見ると、頭と肩の前後のバランスは大きくずれていません（目安）。');
+    } else {
+      c.push('※ 正面・後ろからの写真のため、頭の前後のずれは判定していません。横向きで撮ると判定できます。');
+    }
+    return c;
+  }
+
+  function showResult(m, comments, record) {
+    const shown = record ? record.m : m;
+    const note = shown.sideView ? '（横向き）' : '（正面・後ろ）';
+    metricsEl.innerHTML =
+      '肩の傾き：' + shown.shoulderTilt.toFixed(1) + '°<br>' +
+      '骨盤の傾き：' + shown.hipTilt.toFixed(1) + '°<br>' +
+      '頭の前後ずれ（目安）：' + shown.headFwd.toFixed(2) + ' ' + note;
+    const list = record ? record.comments : comments;
+    commentsEl.innerHTML = list.map(t => '<div class="comment">' + escapeHtml(t) + '</div>').join('');
+  }
+
+  // ---- 描画 ----
+  function drawOverlay(lm, W, H, m) {
+    const p = (i) => ({ x: lm[i].x * W, y: lm[i].y * H });
+    const ls = p(LM.L_SH), rs = p(LM.R_SH), lh = p(LM.L_HIP), rh = p(LM.R_HIP);
+    const le = p(LM.L_EAR), re = p(LM.R_EAR);
+    const shC = { x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2 };
+    const hipC = { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 };
+    const earC = { x: (le.x + re.x) / 2, y: (le.y + re.y) / 2 };
+
+    // 体の中心線（点線）
+    ctx.setLineDash([12, 10]);
+    drawLine(earC, hipC, 'rgba(255,255,255,0.8)', 3);
+    ctx.setLineDash([]);
+    // 肩・骨盤のライン
+    drawLine(ls, rs, '#00e5a8', 6);
+    drawLine(lh, rh, '#ffb020', 6);
+    // 頭と肩の位置関係
+    drawLine(earC, shC, '#7ab8ff', 4);
+
+    [ls, rs, lh, rh, le, re].forEach(q => drawDot(q, '#ffffff'));
+
+    drawLabel('肩 ' + m.shoulderTilt.toFixed(1) + '°', { x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2 - 18 }, '#00e5a8');
+    drawLabel('骨盤 ' + m.hipTilt.toFixed(1) + '°', { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 + 30 }, '#ffb020');
+    if (m.sideView) {
+      drawLabel('頭の前後ずれ ' + m.headFwd.toFixed(2), { x: earC.x + 20, y: earC.y - 20 }, '#7ab8ff');
+    }
+  }
+
+  function drawLine(a, b, color, width) {
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+  function drawDot(q, color) {
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(q.x, q.y, 7, 0, Math.PI * 2); ctx.fill();
+  }
+  function drawLabel(text, q, color) {
+    ctx.font = 'bold 28px "Yu Gothic UI", Meiryo, sans-serif';
+    ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+    ctx.strokeText(text, q.x, q.y);
+    ctx.fillStyle = color;
+    ctx.fillText(text, q.x, q.y);
+  }
+
+  // ---- 撮影・保存 ----
+  function thumbnail() {
+    const t = document.createElement('canvas');
+    t.width = 320; t.height = 180;
+    t.getContext('2d').drawImage(view, 0, 0, t.width, t.height);
+    return t.toDataURL('image/jpeg', 0.7);
+  }
+
+  function loadStore() {
+    try { return JSON.parse(localStorage.getItem(STORE_KEY)) || {}; } catch (e) { return {}; }
+  }
+  function saveStore(s) {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(s)); return true; }
+    catch (e) { alert('保存容量がいっぱいです。古い記録を消してから、もう一度お試しください。'); return false; }
+  }
+
+  function shoot() {
+    const name = nameEl.value.trim();
+    if (!name) { alert('お名前を入れてから撮影してください。'); return; }
+    if (!latest) { statusEl.textContent = 'お客様が映っていません。映し直してから撮影してください。'; return; }
+
+    frozen = true;
+    shootBtn.disabled = true;
+    resumeBtn.disabled = false;
+
+    const comments = makeComments(latest);
+    const record = {
+      date: new Date().toISOString(),
+      m: latest,
+      comments: comments,
+      thumb: thumbnail()
+    };
+
+    const store = loadStore();
+    const list = store[name] || [];
+    const prev = list.length ? list[list.length - 1] : null;
+    list.push(record);
+    while (list.length > MAX_PER_CLIENT) list.shift();
+    store[name] = list;
+    if (!saveStore(store)) return;
+
+    shownRecord = record;
+    showResult(latest, comments, null);
+    renderCompare(prev, record);
+    renderHistory();
+    statusEl.textContent = '記録しました。「もう一度映す」で次のお客様へ進めます。';
+  }
+
+  function resume() {
+    frozen = false;
+    shownRecord = null;
+    shootBtn.disabled = false;
+    resumeBtn.disabled = true;
+    statusEl.textContent = '解析中です。お客様を全身が入るように映してください。';
+    compareEl.innerHTML = 'お名前を入れて撮影すると、前回の記録と比べられます。';
+  }
+
+  function fmtDate(iso) {
+    const d = new Date(iso);
+    return d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate() + ' ' +
+      String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  }
+
+  function renderCompare(prev, cur) {
+    if (!prev) {
+      compareEl.innerHTML = 'この方の初めての記録です。次回から比べられます。';
+      return;
+    }
+    const diff = (a, b) => (b - a);
+    const sign = (v) => (v >= 0 ? '+' : '') + v.toFixed(1);
+    compareEl.innerHTML =
+      '<table><tr><th>項目</th><th>前回（' + fmtDate(prev.date) + '）</th><th>今回</th></tr>' +
+      '<tr><td>肩の傾き</td><td>' + prev.m.shoulderTilt.toFixed(1) + '°</td><td>' + cur.m.shoulderTilt.toFixed(1) + '°（' + sign(diff(prev.m.shoulderTilt, cur.m.shoulderTilt)) + '）</td></tr>' +
+      '<tr><td>骨盤の傾き</td><td>' + prev.m.hipTilt.toFixed(1) + '°</td><td>' + cur.m.hipTilt.toFixed(1) + '°（' + sign(diff(prev.m.hipTilt, cur.m.hipTilt)) + '）</td></tr>' +
+      '</table>' +
+      '<p class="note">※ 撮る角度や立ち位置が違うと数値が動くため、同じ向き・同じ距離で撮ると比べやすくなります。</p>';
+  }
+
+  function renderHistory() {
+    const name = nameEl.value.trim();
+    histEl.innerHTML = '';
+    if (!name) return;
+    const list = loadStore()[name] || [];
+    if (!list.length) { histEl.innerHTML = '<span class="note">記録はまだありません。</span>'; return; }
+    list.slice().reverse().forEach((r, i) => {
+      const fig = document.createElement('figure');
+      const img = document.createElement('img');
+      img.src = r.thumb;
+      img.alt = '記録の写真';
+      if (shownRecord && shownRecord.date === r.date) img.classList.add('sel');
+      img.addEventListener('click', () => {
+        shownRecord = r;
+        showResult(null, null, r);
+        renderHistory();
+      });
+      fig.appendChild(img);
+      const cap = document.createElement('figcaption');
+      cap.textContent = fmtDate(r.date);
+      fig.appendChild(cap);
+      histEl.appendChild(fig);
+    });
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  // ---- イベント ----
+  startBtn.addEventListener('click', startCamera);
+  shootBtn.addEventListener('click', shoot);
+  resumeBtn.addEventListener('click', resume);
+  nameEl.addEventListener('change', () => { shownRecord = null; renderHistory(); });
+  clearBtn.addEventListener('click', () => {
+    const name = nameEl.value.trim();
+    if (!name) { alert('お名前を入れてください。'); return; }
+    if (!confirm('「' + name + '」さんの記録をすべて消します。よろしいですか？')) return;
+    const store = loadStore();
+    delete store[name];
+    saveStore(store);
+    compareEl.innerHTML = '記録を消しました。';
+    renderHistory();
+  });
+  renderHistory();
+})();
+</script>
+</body>
+</html>
