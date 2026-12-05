@@ -104,7 +104,8 @@
   async function startCamera() {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: 1280, height: 720 }, audio: false
+        // スマホでは背面カメラ（お客様を撮る側）を優先する
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false
       });
       video.srcObject = stream;
       await video.play();
@@ -133,6 +134,13 @@
   // ---- 解析 ----
   function onResults(res) {
     if (frozen) return;
+    // 画面の縦横比を映像に合わせる（合わせないと縦持ちで伸びて角度が狂う）
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (vw && vh && (view.width !== vw || view.height !== vh)) {
+      view.width = vw;
+      view.height = vh;
+      view.parentElement.style.aspectRatio = vw + ' / ' + vh;
+    }
     const W = view.width, H = view.height;
     ctx.clearRect(0, 0, W, H);
     ctx.drawImage(res.image, 0, 0, W, H);
@@ -256,7 +264,9 @@
   // ---- 撮影・保存 ----
   function thumbnail() {
     const t = document.createElement('canvas');
-    t.width = 320; t.height = 180;
+    const scale = 320 / Math.max(view.width, view.height);
+    t.width = Math.round(view.width * scale);
+    t.height = Math.round(view.height * scale);
     t.getContext('2d').drawImage(view, 0, 0, t.width, t.height);
     return t.toDataURL('image/jpeg', 0.7);
   }
