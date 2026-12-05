@@ -44,6 +44,8 @@
   #shootBtn{background:#c62828}
   #resumeBtn{background:#2f4f4f}
   .actions button:disabled{background:#d5d9d8 !important;color:#8b918f}
+  .picks{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 8px;align-items:center;margin-bottom:8px;font-size:14px;color:#222}
+  .picks select{font-size:16px;padding:8px;border:1px solid #bbb;border-radius:6px;width:100%;background:#fff}
   table{width:100%;border-collapse:collapse;font-size:14px}
   td,th{border-bottom:1px solid #eee;padding:6px 4px;text-align:left}
 </style>
@@ -103,7 +105,7 @@
     <div id="metrics" class="metric note">まだ撮影していません。</div>
     <div id="comments"></div>
 
-    <h3>前回との比較</h3>
+    <h3>記録の比較</h3>
     <div id="compare" class="note">お名前を入れて撮影すると、前回の記録と比べられます。</div>
 
     <h3>このお客様の記録</h3>
@@ -647,7 +649,7 @@
 
     shownRecord = record;
     showResult(record.m, comments, null);
-    renderCompare(previousOf(list, record), record);
+    renderCompare(list, record);
     await renderHistory();
     statusEl.textContent = '記録しました。上の向きを選ぶと、続けて次の向きを撮れます。';
   }
@@ -667,24 +669,53 @@
       String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
   }
 
-  function renderCompare(prev, cur) {
-    const label = viewLabel(cur.m);
-    const photo = (r, title) => '<figure><img src="' + escapeHtml(r.thumb) + '" alt="' + title + '"><figcaption>' +
-      title + '<br>' + fmtDate(r.date) + '</figcaption></figure>';
-    if (!prev) {
-      compareEl.innerHTML = '「' + label + '」でこれより前の記録はありません。次回から比べられます。';
-      return;
+  // 比べる二枚を選べる。cur を指定すると、その一枚と一つ前を最初に並べる
+  function renderCompare(list, cur) {
+    const group = list.filter(r => groupOf(r.m) === groupOf(cur.m));
+    // 種類（向き・検査）ごとの最新の記録
+    const kinds = new Map();
+    list.forEach(r => kinds.set(groupOf(r.m), r));
+    let after = cur, before = previousOf(list, cur);
+    if (!before && group.length > 1) { before = cur; after = group[group.length - 1]; }
+    draw();
+
+    function draw() {
+      const kindOptions = [...kinds].map(([key, r]) => '<option value="' + escapeHtml(key) + '"' +
+        (key === groupOf(cur.m) ? ' selected' : '') + '>' + escapeHtml(viewLabel(r.m)) + '</option>').join('');
+      let html = '<div class="picks"><span>種類</span><select data-pick="kind">' + kindOptions + '</select>';
+      if (!before) {
+        compareEl.innerHTML = html + '</div>「' + escapeHtml(viewLabel(cur.m)) + '」の記録はまだ一件です。次回から比べられます。';
+        bind();
+        return;
+      }
+      const dates = (sel) => group.map((r, i) => '<option value="' + i + '"' + (r === sel ? ' selected' : '') + '>' +
+        fmtDate(r.date) + (i === 0 ? '（初回）' : i === group.length - 1 ? '（最新）' : '') + '</option>').reverse().join('');
+      html += '<span>前</span><select data-pick="before">' + dates(before) + '</select>' +
+        '<span>後</span><select data-pick="after">' + dates(after) + '</select></div>';
+      const photo = (r, title) => '<figure><img src="' + escapeHtml(r.thumb) + '" alt="' + title + '"><figcaption>' +
+        title + '<br>' + fmtDate(r.date) + '</figcaption></figure>';
+      const old = rowsOf(before.m);
+      compareEl.innerHTML = html +
+        '<div class="photos">' + photo(before, '前') + photo(after, '後') + '</div>' +
+        '<table><tr><th>' + escapeHtml(viewLabel(after.m)) + '</th><th>前</th><th>後</th></tr>' +
+        rowsOf(after.m).map((r, i) => {
+          const d = r[1] - old[i][1];
+          return '<tr><td>' + escapeHtml(r[0]) + '</td><td>' + old[i][1].toFixed(r[2]) + escapeHtml(r[3]) + '</td><td>' +
+            r[1].toFixed(r[2]) + escapeHtml(r[3]) + '（' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + '）</td></tr>';
+        }).join('') +
+        '</table><p class="note">※ 撮る距離や立ち位置が違うと数値が動くため、同じ条件で撮ると比べやすくなります。</p>';
+      bind();
     }
-    const before = rowsOf(prev.m);
-    compareEl.innerHTML =
-      '<div class="photos">' + photo(prev, '前回') + photo(cur, '今回') + '</div>' +
-      '<table><tr><th>' + label + '</th><th>前回</th><th>今回</th></tr>' +
-      rowsOf(cur.m).map((r, i) => {
-        const d = r[1] - before[i][1];
-        return '<tr><td>' + escapeHtml(r[0]) + '</td><td>' + before[i][1].toFixed(r[2]) + escapeHtml(r[3]) + '</td><td>' +
-          r[1].toFixed(r[2]) + escapeHtml(r[3]) + '（' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + '）</td></tr>';
-      }).join('') +
-      '</table><p class="note">※ 撮る距離や立ち位置が違うと数値が動くため、同じ条件で撮ると比べやすくなります。</p>';
+
+    function bind() {
+      compareEl.querySelectorAll('select').forEach(el => el.addEventListener('change', () => {
+        const pick = el.dataset.pick;
+        if (pick === 'kind') { renderCompare(list, kinds.get(el.value)); return; }
+        if (pick === 'before') before = group[Number(el.value)];
+        else after = group[Number(el.value)];
+        draw();
+      }));
+    }
   }
 
   let historyTurn = 0;
@@ -708,7 +739,7 @@
         shootBtn.disabled = true;
         resumeBtn.disabled = !running;
         showResult(null, null, r);
-        renderCompare(previousOf(list, r), r);
+        renderCompare(list, r);
         renderHistory();
       });
       fig.appendChild(img);
@@ -816,7 +847,7 @@
     // 前の記録がある向きを優先する
     const newest = list.slice().reverse();
     const last = newest.find(r => previousOf(list, r)) || newest[0];
-    renderCompare(previousOf(list, last), last);
+    renderCompare(list, last);
   }
 
   // ---- イベント ----
