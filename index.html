@@ -29,6 +29,9 @@
   .views{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
   .views button{margin:0;flex:1;background:#e3e9e7;color:#222;padding:10px 4px;white-space:nowrap}
   .views button.sel{background:#2f4f4f;color:#fff}
+  .photos{display:flex;gap:8px;margin-bottom:8px;align-items:flex-start}
+  .photos figure{margin:0;flex:1;min-width:0;text-align:center;font-size:12px;color:#555}
+  .photos img{width:100%;border-radius:6px;display:block}
   table{width:100%;border-collapse:collapse;font-size:14px}
   td,th{border-bottom:1px solid #eee;padding:6px 4px;text-align:left}
 </style>
@@ -37,11 +40,16 @@
 <header><h1>姿勢分析（院内用）</h1></header>
 <main>
   <section class="card">
+    <div id="postures" class="views">
+      <button type="button" data-sit="" class="sel">立位</button>
+      <button type="button" data-sit="1">座位</button>
+    </div>
     <div id="views" class="views">
       <button type="button" data-view="front" class="sel">正面</button>
       <button type="button" data-view="back">後ろ</button>
       <button type="button" data-view="right">右側面</button>
       <button type="button" data-view="left">左側面</button>
+      <button type="button" data-view="face">顔</button>
     </div>
     <div id="stage"><canvas id="view" width="1280" height="720"></canvas></div>
     <video id="video" playsinline muted></video>
@@ -69,7 +77,6 @@
   </section>
 </main>
 
-<script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
 <script>
 (function () {
   // ---- 設定 ----
@@ -98,26 +105,54 @@
     front: { label: '正面' },
     back: { label: '後ろ' },
     right: { label: '右側面', side: true, dir: 1, ids: [8, 12, 24, 26, 28] },
-    left: { label: '左側面', side: true, dir: -1, ids: [7, 11, 23, 25, 27] }
+    left: { label: '左側面', side: true, dir: -1, ids: [7, 11, 23, 25, 27] },
+    face: { label: '顔', face: true }
   };
   let currentView = 'front';
+  let sitting = false; // 座位（顔には使わない）
 
   // ---- 状態 ----
   let running = false, busy = false, frozen = false;
   let latest = null;      // 最新フレームの解析結果
   let shownRecord = null; // 履歴から選んだ記録
 
-  // ---- MediaPipe Pose ----
-  const pose = new Pose({
-    locateFile: (f) => 'https://cdn.jsdelivr.net/npm/@mediapipe/pose/' + f
-  });
-  pose.setOptions({
-    modelComplexity: 1,
-    smoothLandmarks: true,
-    minDetectionConfidence: 0.5,
-    minTrackingConfidence: 0.5
-  });
-  pose.onResults(onResults);
+  // ---- 読み取りの部品（MediaPipe Tasks。版を固定し、必要になった時に読み込む） ----
+  const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+  const MODELS = 'https://storage.googleapis.com/mediapipe-models/';
+  let basePromise = null;
+  function loadBase() {
+    if (!basePromise) {
+      basePromise = import(MP + '/vision_bundle.mjs').then(async (v) => ({
+        v: v, files: await v.FilesetResolver.forVisionTasks(MP + '/wasm')
+      })).catch((e) => { basePromise = null; throw e; });
+    }
+    return basePromise;
+  }
+  function makeReader(kind, model, extra, toResult) {
+    let task = null;
+    return {
+      async send({ image }) {
+        if (!task) {
+          task = loadBase().then(({ v, files }) => v[kind].createFromOptions(files,
+            Object.assign({ baseOptions: { modelAssetPath: MODELS + model }, runningMode: 'VIDEO' }, extra)))
+            .catch((e) => { task = null; throw e; });
+        }
+        const t = await task;
+        onResults(Object.assign({ image: image }, toResult(t.detectForVideo(image, performance.now()))));
+      }
+    };
+  }
+  const pose = makeReader('PoseLandmarker', 'pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task',
+    { numPoses: 1 }, (r) => ({ poseLandmarks: r.landmarks[0] }));
+  const faceReader = makeReader('FaceLandmarker', 'face_landmarker/face_landmarker/float16/1/face_landmarker.task',
+    { numFaces: 1 }, (r) => ({ multiFaceLandmarks: r.faceLandmarks }));
+  function getFaceMesh() { return faceReader; }
+  function guideText() {
+    if (VIEWS[currentView].face) return '解析中です。顔を正面から大きく映してください。';
+    return sitting
+      ? '解析中です。座った姿を、頭から足先まで入るように映してください。'
+      : '解析中です。お客様を全身が入るように映してください。';
+  }
 
   // ---- カメラ ----
   async function startCamera() {
@@ -133,7 +168,7 @@
       shootBtn.disabled = false;
       resumeBtn.disabled = true;
       startBtn.disabled = true;
-      statusEl.textContent = '解析中です。お客様を全身が入るように映してください。';
+      statusEl.textContent = guideText();
       loop();
     } catch (e) {
       statusEl.textContent = 'カメラを開けませんでした（' + e.message + '）。ブラウザのカメラ許可を確認してください。';
@@ -144,7 +179,7 @@
     if (!running) return;
     if (!frozen && !busy && video.readyState >= 2) {
       busy = true;
-      try { await pose.send({ image: video }); } catch (e) { /* 次のフレームで再試行 */ }
+      try { await (VIEWS[currentView].face ? getFaceMesh() : pose).send({ image: video }); } catch (e) { statusEl.textContent = '読み取りの部品を読み込めませんでした。通信を確認してください（' + e.message + '）。'; }
       busy = false;
     }
     requestAnimationFrame(loop);
@@ -163,15 +198,76 @@
     const W = view.width, H = view.height;
     ctx.clearRect(0, 0, W, H);
     ctx.drawImage(res.image, 0, 0, W, H);
-    if (res.poseLandmarks) {
-      latest = computeMetrics(res.poseLandmarks, W, H);
-      drawOverlay(res.poseLandmarks, W, H, latest);
+    // 向きを切り替えた直後に、前の読み取り結果が遅れて届くことがある
+    const isFaceResult = 'multiFaceLandmarks' in res || !('poseLandmarks' in res) && VIEWS[currentView].face;
+    if (isFaceResult !== !!VIEWS[currentView].face) return;
+    const lm = isFaceResult ? res.multiFaceLandmarks && res.multiFaceLandmarks[0] : res.poseLandmarks;
+    if (lm) {
+      latest = isFaceResult ? computeFace(lm, W, H) : computeMetrics(lm, W, H);
+      if (isFaceResult) drawFace(lm, W, H, latest);
+      else drawOverlay(lm, W, H, latest);
       showResult(latest, makeComments(latest), null);
     } else {
       latest = null;
-      metricsEl.textContent = 'お客様が映っていません。';
+      metricsEl.textContent = isFaceResult ? '顔が映っていません。' : 'お客様が映っていません。';
       commentsEl.innerHTML = '';
     }
+  }
+
+  // ---- 顔の解析 ----
+  // 33/263=目じり、105/334=眉、61/291=口角、1=鼻先、152=あご（いずれも前が画面の左側）
+  function facePoint(lm, W, H) { return (i) => ({ x: lm[i].x * W, y: lm[i].y * H }); }
+
+  function computeFace(lm, W, H) {
+    const p = facePoint(lm, W, H);
+    const eL = p(33), eR = p(263);
+    const mid = { x: (eL.x + eR.x) / 2, y: (eL.y + eR.y) / 2 };
+    const eyeDist = Math.hypot(eR.x - eL.x, eR.y - eL.y) || 1;
+    const eyeTilt = angleDeg(eL, eR);
+    const chin = p(152), nose = p(1);
+    const d1 = Math.hypot(nose.x - eL.x, nose.y - eL.y), d2 = Math.hypot(nose.x - eR.x, nose.y - eR.y);
+    return {
+      view: 'face',
+      turned: Math.min(d1, d2) / (Math.max(d1, d2) || 1) < 0.85,
+      eyeTilt: eyeTilt,
+      browDiff: angleDeg(p(105), p(334)) - eyeTilt,  // 目の線を基準にした差
+      mouthDiff: angleDeg(p(61), p(291)) - eyeTilt,
+      // 目の線に直角な中心線から、あごが横に何％ずれているか（＋は画面の右）
+      chinShift: ((chin.x - mid.x) * (eR.x - eL.x) + (chin.y - mid.y) * (eR.y - eL.y)) / (eyeDist * eyeDist) * 100
+    };
+  }
+
+  function faceComments(m) {
+    const c = [];
+    if (m.turned) c.push('※ 顔が正面を向いていないようです。正面を向いて撮り直してください。');
+    const side = (v) => v > 0 ? '画面の右側' : '画面の左側';
+    c.push(Math.abs(m.eyeTilt) >= 2
+      ? '顔全体がやや傾き、目の高さは' + side(m.eyeTilt) + 'が下がって見えます。'
+      : '目の高さはほぼ水平です。');
+    [['眉', m.browDiff], ['口角', m.mouthDiff]].forEach(([part, d]) => {
+      c.push(Math.abs(d) >= 2
+        ? '目の線と比べて、' + part + 'は' + side(d) + 'がやや下がって見えます。'
+        : part + 'の高さの左右差は小さめです。');
+    });
+    c.push(Math.abs(m.chinShift) >= 3
+      ? 'あごの先が中心より' + side(m.chinShift) + 'へ寄って見えます。'
+      : 'あごの先はほぼ中心にあります。');
+    return c;
+  }
+
+  function drawFace(lm, W, H, m) {
+    const p = facePoint(lm, W, H);
+    const eL = p(33), eR = p(263);
+    const mid = { x: (eL.x + eR.x) / 2, y: (eL.y + eR.y) / 2 };
+    const ux = eR.x - eL.x, uy = eR.y - eL.y;
+    // 中心線（目の線に直角な点線）
+    ctx.setLineDash([12, 10]);
+    drawLine({ x: mid.x + uy * 0.8, y: mid.y - ux * 0.8 }, { x: mid.x - uy * 1.6, y: mid.y + ux * 1.6 }, 'rgba(255,255,255,0.8)', 2);
+    ctx.setLineDash([]);
+    drawLine(eL, eR, '#00e5a8', 3);
+    drawLine(p(105), p(334), '#7ab8ff', 3);
+    drawLine(p(61), p(291), '#ffb020', 3);
+    [eL, eR, p(105), p(334), p(61), p(291), p(152)].forEach(q => drawDot(q, '#ffffff'));
   }
 
   function angleDeg(a, b) {
@@ -190,13 +286,14 @@
     const looksSide = (Math.hypot(ls.x - rs.x, ls.y - rs.y) / torso) < 0.35; // 肩幅が狭い＝横向き
     const v = VIEWS[currentView];
     if (!v.side) {
-      return { view: currentView, looksSide, shoulderTilt: angleDeg(ls, rs), hipTilt: angleDeg(lh, rh) };
+      return { view: currentView, sit: sitting, looksSide, shoulderTilt: angleDeg(ls, rs), hipTilt: angleDeg(lh, rh) };
     }
     // 横向きはカメラ側の耳・肩・腰だけを使う（反対側は隠れて不正確なため）
     const ear = p(v.ids[0]), sh = p(v.ids[1]), hip = p(v.ids[2]);
     const len = Math.hypot(sh.x - hip.x, sh.y - hip.y) || 1;
     return {
       view: currentView,
+      sit: sitting,
       looksSide,
       headFwd: (ear.x - sh.x) * v.dir / len, // 正の値＝頭が前
       lean: Math.atan2((sh.x - hip.x) * v.dir, hip.y - sh.y) * 180 / Math.PI // 正の値＝前傾
@@ -204,6 +301,7 @@
   }
 
   function makeComments(m) {
+    if (VIEWS[m.view].face) return faceComments(m);
     const c = [];
     if (VIEWS[m.view].side) {
       if (!m.looksSide) c.push('※ 体が真横を向いていないようです。向きを整えて撮り直してください。');
@@ -229,8 +327,13 @@
 
   // 記録の向き（向き選択がなかった頃の記録は推定する）
   function viewOf(m) { return m.view || (m.sideView ? 'oldSide' : 'front'); }
-  function viewLabel(m) { return VIEWS[viewOf(m)] ? VIEWS[viewOf(m)].label : '横（旧）'; }
+  function viewLabel(m) { return (VIEWS[viewOf(m)] ? VIEWS[viewOf(m)].label : '横（旧）') + (m.sit ? '・座位' : ''); }
+  function groupOf(m) { return viewOf(m) + (m.sit ? '-sit' : ''); } // 比べるのは同じ組どうし
   function rowsOf(m) {
+    if (viewOf(m) === 'face') {
+      return [['目の線の傾き', m.eyeTilt, 1, '°'], ['眉の左右差', m.browDiff, 1, '°'],
+        ['口角の左右差', m.mouthDiff, 1, '°'], ['あごの中心ずれ', m.chinShift, 1, '％']];
+    }
     if ((VIEWS[viewOf(m)] || {}).side) {
       return [['頭の前後ずれ（目安）', m.headFwd, 2, ''], ['上半身の傾き（＋が前）', m.lean, 1, '°']];
     }
@@ -252,15 +355,16 @@
     const v = VIEWS[m.view];
     if (v.side) {
       const [ear, sh, hip, knee, ankle] = v.ids.map(p);
-      // くるぶしから真上に伸ばした基準線（点線）
+      // 基準線（点線）。立位はくるぶし、座位は腰から真上に伸ばす
+      const base = m.sit ? hip : ankle;
       ctx.setLineDash([12, 10]);
-      drawLine(ankle, { x: ankle.x, y: Math.min(ear.y, sh.y) - 30 }, 'rgba(255,255,255,0.8)', 3);
+      drawLine(base, { x: base.x, y: Math.min(ear.y, sh.y) - 30 }, 'rgba(255,255,255,0.8)', 3);
       ctx.setLineDash([]);
       drawLine(ear, sh, '#7ab8ff', 6);
       drawLine(sh, hip, '#00e5a8', 6);
       drawLine(hip, knee, '#ffb020', 6);
-      drawLine(knee, ankle, '#ffb020', 6);
-      [ear, sh, hip, knee, ankle].forEach(q => drawDot(q, '#ffffff'));
+      if (!m.sit) drawLine(knee, ankle, '#ffb020', 6);
+      (m.sit ? [ear, sh, hip, knee] : [ear, sh, hip, knee, ankle]).forEach(q => drawDot(q, '#ffffff'));
       drawLabel('頭 ' + m.headFwd.toFixed(2), { x: ear.x + 20, y: ear.y - 20 }, '#7ab8ff');
       drawLabel('上半身 ' + m.lean.toFixed(1) + '°', { x: sh.x + 20, y: (sh.y + hip.y) / 2 }, '#00e5a8');
       return;
@@ -300,25 +404,51 @@
   // ---- 撮影・保存 ----
   function thumbnail() {
     const t = document.createElement('canvas');
-    const scale = 320 / Math.max(view.width, view.height);
+    const scale = Math.min(1, 900 / Math.max(view.width, view.height));
     t.width = Math.round(view.width * scale);
     t.height = Math.round(view.height * scale);
     t.getContext('2d').drawImage(view, 0, 0, t.width, t.height);
-    return t.toDataURL('image/jpeg', 0.7);
+    return t.toDataURL('image/jpeg', 0.75);
   }
 
-  function loadStore() {
-    try { return JSON.parse(localStorage.getItem(STORE_KEY)) || {}; } catch (e) { return {}; }
+  function request(req) {
+    return new Promise((ok, ng) => { req.onsuccess = () => ok(req.result); req.onerror = () => ng(req.error); });
   }
-  function saveStore(s) {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(s)); return true; }
-    catch (e) { alert('保存容量がいっぱいです。古い記録を消してから、もう一度お試しください。'); return false; }
+  let dbPromise = null;
+  function openDb() {
+    if (!dbPromise) {
+      const req = indexedDB.open('posture', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('clients');
+      dbPromise = request(req).then(async (db) => { await migrate(db); return db; });
+    }
+    return dbPromise;
+  }
+  const clients = (db, mode) => db.transaction('clients', mode).objectStore('clients');
+  // 以前の保存場所（localStorage）の記録を、一度だけ引っ越す
+  async function migrate(db) {
+    let old = null;
+    try { old = JSON.parse(localStorage.getItem(STORE_KEY)); } catch (e) { return; }
+    if (!old) return;
+    for (const name of Object.keys(old)) {
+      const now = (await request(clients(db, 'readonly').get(name))) || [];
+      const have = new Set(now.map(r => r.date));
+      const merged = old[name].filter(r => !have.has(r.date)).concat(now).sort((a, b) => a.date.localeCompare(b.date));
+      await request(clients(db, 'readwrite').put(merged, name));
+    }
+    localStorage.removeItem(STORE_KEY);
+  }
+  async function getList(name) { return (await request(clients(await openDb(), 'readonly').get(name))) || []; }
+  async function putList(name, list) { await request(clients(await openDb(), 'readwrite').put(list, name)); }
+  async function deleteList(name) { await request(clients(await openDb(), 'readwrite').delete(name)); }
+
+  function previousOf(list, record) {
+    return list.filter(r => groupOf(r.m) === groupOf(record.m) && r.date < record.date).pop() || null;
   }
 
-  function shoot() {
+  async function shoot() {
     const name = nameEl.value.trim();
     if (!name) { alert('お名前を入れてから撮影してください。'); return; }
-    if (!latest) { statusEl.textContent = 'お客様が映っていません。映し直してから撮影してください。'; return; }
+    if (!latest) { statusEl.textContent = '映っていません。映し直してから撮影してください。'; return; }
 
     frozen = true;
     shootBtn.disabled = true;
@@ -332,18 +462,23 @@
       thumb: thumbnail()
     };
 
-    const store = loadStore();
-    const list = store[name] || [];
-    const prev = list.slice().reverse().find(r => viewOf(r.m) === record.m.view) || null;
-    list.push(record);
-    while (list.length > MAX_PER_CLIENT) list.shift();
-    store[name] = list;
-    if (!saveStore(store)) return;
+    let list;
+    try {
+      list = await getList(name);
+      list.push(record);
+      // 件数の上限は向きごと
+      const same = list.filter(r => groupOf(r.m) === groupOf(record.m));
+      if (same.length > MAX_PER_CLIENT) list.splice(list.indexOf(same[0]), 1);
+      await putList(name, list);
+    } catch (e) {
+      alert('保存できませんでした。端末の空き容量を確認してください。');
+      return;
+    }
 
     shownRecord = record;
-    showResult(latest, comments, null);
-    renderCompare(prev, record);
-    renderHistory();
+    showResult(record.m, comments, null);
+    renderCompare(previousOf(list, record), record);
+    await renderHistory();
     statusEl.textContent = '記録しました。上の向きを選ぶと、続けて次の向きを撮れます。';
   }
 
@@ -352,7 +487,7 @@
     shownRecord = null;
     shootBtn.disabled = false;
     resumeBtn.disabled = true;
-    statusEl.textContent = '解析中です。お客様を全身が入るように映してください。';
+    statusEl.textContent = guideText();
     compareEl.innerHTML = 'お名前を入れて撮影すると、前回の記録と比べられます。';
   }
 
@@ -364,13 +499,16 @@
 
   function renderCompare(prev, cur) {
     const label = viewLabel(cur.m);
+    const photo = (r, title) => '<figure><img src="' + escapeHtml(r.thumb) + '" alt="' + title + '"><figcaption>' +
+      title + '<br>' + fmtDate(r.date) + '</figcaption></figure>';
     if (!prev) {
-      compareEl.innerHTML = '「' + label + '」の初めての記録です。次回から比べられます。';
+      compareEl.innerHTML = '「' + label + '」でこれより前の記録はありません。次回から比べられます。';
       return;
     }
     const before = rowsOf(prev.m);
     compareEl.innerHTML =
-      '<table><tr><th>' + label + '</th><th>前回（' + fmtDate(prev.date) + '）</th><th>今回</th></tr>' +
+      '<div class="photos">' + photo(prev, '前回') + photo(cur, '今回') + '</div>' +
+      '<table><tr><th>' + label + '</th><th>前回</th><th>今回</th></tr>' +
       rowsOf(cur.m).map((r, i) => {
         const d = r[1] - before[i][1];
         return '<tr><td>' + r[0] + '</td><td>' + before[i][1].toFixed(r[2]) + r[3] + '</td><td>' +
@@ -379,13 +517,16 @@
       '</table><p class="note">※ 撮る距離や立ち位置が違うと数値が動くため、同じ条件で撮ると比べやすくなります。</p>';
   }
 
-  function renderHistory() {
+  let historyTurn = 0;
+  async function renderHistory() {
+    const turn = ++historyTurn;
     const name = nameEl.value.trim();
+    const list = name ? await getList(name) : [];
+    if (turn !== historyTurn) return; // 後から呼ばれた描画を優先
     histEl.innerHTML = '';
     if (!name) return;
-    const list = loadStore()[name] || [];
     if (!list.length) { histEl.innerHTML = '<span class="note">記録はまだありません。</span>'; return; }
-    list.slice().reverse().forEach((r, i) => {
+    list.slice().reverse().forEach((r) => {
       const fig = document.createElement('figure');
       const img = document.createElement('img');
       img.src = r.thumb;
@@ -393,7 +534,11 @@
       if (shownRecord && shownRecord.date === r.date) img.classList.add('sel');
       img.addEventListener('click', () => {
         shownRecord = r;
+        frozen = true; // 選んだ記録が、映像の解析で上書きされないようにする
+        shootBtn.disabled = true;
+        resumeBtn.disabled = !running;
         showResult(null, null, r);
+        renderCompare(previousOf(list, r), r);
         renderHistory();
       });
       fig.appendChild(img);
@@ -412,21 +557,27 @@
   const viewButtons = document.querySelectorAll('#views button');
   viewButtons.forEach(b => b.addEventListener('click', () => {
     currentView = b.dataset.view;
+    document.getElementById('postures').style.display = VIEWS[currentView].face ? 'none' : 'flex';
     viewButtons.forEach(x => x.classList.toggle('sel', x === b));
     latest = null; // 前の向きの解析結果を記録しない
+    if (running) resume();
+  }));
+  const postureButtons = document.querySelectorAll('#postures button');
+  postureButtons.forEach(b => b.addEventListener('click', () => {
+    sitting = !!b.dataset.sit;
+    postureButtons.forEach(x => x.classList.toggle('sel', x === b));
+    latest = null;
     if (running) resume();
   }));
   startBtn.addEventListener('click', startCamera);
   shootBtn.addEventListener('click', shoot);
   resumeBtn.addEventListener('click', resume);
   nameEl.addEventListener('change', () => { shownRecord = null; renderHistory(); });
-  clearBtn.addEventListener('click', () => {
+  clearBtn.addEventListener('click', async () => {
     const name = nameEl.value.trim();
     if (!name) { alert('お名前を入れてください。'); return; }
     if (!confirm('「' + name + '」さんの記録をすべて消します。よろしいですか？')) return;
-    const store = loadStore();
-    delete store[name];
-    saveStore(store);
+    await deleteList(name);
     compareEl.innerHTML = '記録を消しました。';
     renderHistory();
   });
