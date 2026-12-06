@@ -174,6 +174,11 @@
     <button id="shareBtn" type="button" hidden>お客様に渡す画像を作る</button>
     <div id="sharePreview" hidden>
       <img id="shareImg" alt="お客様に渡す画像">
+      <label class="note" for="shareWords">ひとこと（お客様に見せる文。直したり書き足したりできます。一行が「・」一つになります）</label>
+      <textarea id="shareWords" rows="5"></textarea>
+      <button id="shareRedo" type="button" class="sub">画像を作り直す</button>
+      <button id="shareReset" type="button" class="sub">自動の文に戻す</button>
+      <p id="shareNote" class="note"></p>
       <button id="shareSend" type="button">LINEなどで送る・保存する</button>
       <button id="shareClose" type="button" class="sub">閉じる</button>
     </div>
@@ -1711,7 +1716,7 @@
   function dayText(iso) { return fmtDate(iso).split(' ')[0]; }
   // お客様向けに、撮り方の注意（※）と施術者への指示は外す
   const forClient = (t) => !/^※|撮|もらって/.test(t);
-  async function makeShareImage(rec) {
+  async function makeShareImage(rec, words) {
     const name = nameEl.value.trim();
     const list = await getList(name);
     const prev = previousOf(list, rec);
@@ -1776,8 +1781,7 @@
     });
     g.strokeStyle = '#ddd'; g.beginPath(); g.moveTo(P, y); g.lineTo(S - P, y); g.stroke();
     y += 60;
-    // ひとこと（お客様向けのものだけ）
-    const words = rec.comments.filter(forClient);
+    // ひとこと（先生が直した文。なければ自動の文のうちお客様向けのもの）
     if (words.length) {
       g.fillStyle = '#2f4f4f'; g.font = 'bold 34px ' + FONT;
       g.fillText('ひとこと', P, y);
@@ -1797,27 +1801,72 @@
     out.getContext('2d').drawImage(c, 0, 0);
     return new Promise(ok => out.toBlob(ok, 'image/jpeg', 0.9));
   }
-  shareBtn.addEventListener('click', async () => {
-    if (!shownRecord) return;
-    if (!nameEl.value.trim()) { alert('お名前を入れてください。'); return; }
+  // ---- ひとことの手直し ----
+  // 直した文は記録に clientWords として残す。自動の文と同じなら残さない
+  const shareWords = document.getElementById('shareWords'), shareNote = document.getElementById('shareNote');
+  const shareSend = document.getElementById('shareSend');
+  const autoWords = (rec) => rec.comments.filter(forClient);
+  const wordsOf = (rec) => rec.clientWords || autoWords(rec);
+  const typedWords = () => shareWords.value.split('\n').map(t => t.trim().replace(/^[・･]\s*/, '')).filter(Boolean);
+  let usedWords = ''; // 今の画像に入っている文（直した後、作り直したかどうかを見るため）
+  async function buildShare(rec, words) {
     shareBtn.disabled = true;
     try {
-      const blob = await makeShareImage(shownRecord);
-      closeShare();
-      const d = new Date(shownRecord.date);
+      const blob = await makeShareImage(rec, words);
+      if (shareImg.src.startsWith('blob:')) URL.revokeObjectURL(shareImg.src);
+      const d = new Date(rec.date);
       const stamp = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
       shareFile = new File([blob], '姿勢の記録_' + stamp + '.jpg', { type: 'image/jpeg' });
       shareImg.src = URL.createObjectURL(blob);
+      usedWords = words.join('\n');
+      shareSend.disabled = false;
       sharePreview.hidden = false;
-      sharePreview.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return true;
     } catch (e) {
       alert('画像を作れませんでした（' + e.message + '）。');
+      return false;
     } finally {
       shareBtn.disabled = false;
     }
+  }
+  async function saveWords(rec, words) {
+    const name = nameEl.value.trim(), same = words.join('\n') === autoWords(rec).join('\n');
+    const list = await getList(name);
+    const hit = list.find(x => x.date === rec.date);
+    if (!hit) throw new Error('記録が見つかりません');
+    [hit, rec].forEach(r => { if (same) delete r.clientWords; else r.clientWords = words; });
+    await putList(name, list);
+  }
+  shareBtn.addEventListener('click', async () => {
+    if (!shownRecord) return;
+    if (!nameEl.value.trim()) { alert('お名前を入れてください。'); return; }
+    closeShare();
+    const words = wordsOf(shownRecord);
+    shareWords.value = words.join('\n');
+    shareNote.textContent = shownRecord.clientWords ? '前に直したひとことを使っています。' : '';
+    if (await buildShare(shownRecord, words)) sharePreview.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
+  // 文を直したら、作り直すまで送れないようにする（古い文の画像を送らないため）
+  shareWords.addEventListener('input', () => {
+    const dirty = typedWords().join('\n') !== usedWords;
+    shareSend.disabled = dirty;
+    shareNote.textContent = dirty ? '「画像を作り直す」を押すと、直した文が画像に入ります。' : '';
+  });
+  document.getElementById('shareRedo').addEventListener('click', async () => {
+    if (!shownRecord) return;
+    const words = typedWords();
+    try { await saveWords(shownRecord, words); } catch (e) { shareNote.textContent = '直した文を残せませんでした（' + e.message + '）。'; }
+    if (await buildShare(shownRecord, words)) shareNote.textContent = '直した文で作り直しました。この記録に残してあります。';
+  });
+  document.getElementById('shareReset').addEventListener('click', async () => {
+    if (!shownRecord) return;
+    const words = autoWords(shownRecord);
+    shareWords.value = words.join('\n');
+    try { await saveWords(shownRecord, words); } catch (e) { /* 画像だけは作り直す */ }
+    if (await buildShare(shownRecord, words)) shareNote.textContent = '自動の文に戻しました。';
   });
   // 送る画面は、ボタンを押したその場で開く（間に待ちが入ると iPhone が開かせてくれない）
-  document.getElementById('shareSend').addEventListener('click', () => {
+  shareSend.addEventListener('click', () => {
     if (!shareFile) return;
     if (navigator.canShare && navigator.canShare({ files: [shareFile] })) {
       navigator.share({ files: [shareFile] }).catch(() => {});
