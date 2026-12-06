@@ -141,6 +141,7 @@
 映す</span></button>
     </div>
     <div class="tools">
+      <button id="sweepBtn" type="button" class="sub" hidden>動きを測る（6秒）</button>
       <button id="ghostBtn" type="button" class="sub" hidden>前回を重ねる：うすく</button>
       <button id="editBtn" type="button" class="sub" hidden>点を直す</button>
       <button id="editDone" type="button" hidden>直し終える</button>
@@ -167,6 +168,7 @@
 
     <h3>解析結果</h3>
     <div id="metrics" class="metric note">まだ撮影していません。</div>
+    <canvas id="curve" width="640" height="240" hidden style="width:100%;max-width:640px;border-radius:8px;background:#10161c;margin:6px 0"></canvas>
     <div id="comments"></div>
     <label class="note" for="memo">メモ（先生の覚え書き。お客様に渡す画像には入りません）</label>
     <textarea id="memo" rows="2" placeholder="例: 施術前／右膝が痛む日"></textarea>
@@ -525,6 +527,7 @@
       resumeBtn.disabled = true;
       startBtn.disabled = true;
       statusEl.textContent = guideText();
+      showTools();
       loop();
     } catch (e) {
       startBtn.disabled = false;
@@ -689,7 +692,8 @@
     if (raw) {
       const now = performance.now();
       frames.push({ t: now, lm: raw, world: res.world });
-      frames = frames.filter(f => now - f.t <= SMOOTH_MS).slice(-SMOOTH_MAX);
+      // 連続で測る間は、ピークがならされて低くならぬよう窓を短くする
+      frames = frames.filter(f => now - f.t <= (sweep ? 500 : SMOOTH_MS)).slice(-SMOOTH_MAX);
       const lm = medianOf(frames.map(f => f.lm));
       const world = frames.every(f => f.world) ? medianOf(frames.map(f => f.world)) : res.world;
       latest = isFaceResult ? computeFace(lm, W, H)
@@ -700,6 +704,7 @@
       latest.phoneTilt = phoneTilt();
       if (source === 'photo') latest.fromPhoto = true;
       lastRead = { lm: lm, world: world, hz: hz };
+      if (sweep) sweepStep();
       paint(res.image, lm, latest, live);
       showResult(latest, makeComments(latest), null);
     } else {
@@ -1046,10 +1051,47 @@
       ['肩と骨盤の傾きの差', m.shoulderTilt - m.hipTilt, 1, '°']];
   }
 
+  // 「動きを測る」で残した、角度の移り変わりの曲線（最大の瞬間に線を引く）
+  const CURVE_COLORS = ['#7ab8ff', '#ffb020', '#00e5a8', '#ff7a90'];
+  function drawCurve(s) {
+    const cv = document.getElementById('curve');
+    cv.hidden = !s || !s.t || s.t.length < 2;
+    if (cv.hidden) return;
+    const c = cv.getContext('2d'), W = cv.width, H = cv.height, L = 52, R = 14, T = 30, B = 30;
+    c.clearRect(0, 0, W, H);
+    const all = [].concat.apply([], s.v);
+    let lo = Math.min.apply(null, all), hi = Math.max.apply(null, all);
+    if (hi - lo < 10) { hi += 5; lo -= 5; }
+    const pad = (hi - lo) * 0.1; lo -= pad; hi += pad;
+    const X = (t) => L + (t / s.sec) * (W - L - R), Y = (v) => H - B - (v - lo) / (hi - lo) * (H - T - B);
+    c.font = '14px "Yu Gothic UI", Meiryo, sans-serif';
+    c.strokeStyle = 'rgba(255,255,255,0.15)'; c.fillStyle = '#9fb0c0'; c.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) {
+      const v = lo + (hi - lo) * i / 4, y = Y(v);
+      c.beginPath(); c.moveTo(L, y); c.lineTo(W - R, y); c.stroke();
+      c.textAlign = 'right'; c.fillText(Math.round(v), L - 6, y + 5);
+    }
+    c.textAlign = 'center';
+    for (let t = 0; t <= s.sec; t += 2) c.fillText(t + '秒', X(t), H - 8);
+    if (typeof s.peak === 'number') {
+      c.setLineDash([6, 5]); c.strokeStyle = '#ffffff'; c.beginPath(); c.moveTo(X(s.peak), T - 6); c.lineTo(X(s.peak), H - B); c.stroke(); c.setLineDash([]);
+      c.fillStyle = '#ffffff'; c.textAlign = 'center'; c.fillText('最大', X(s.peak), T - 12);
+    }
+    s.v.forEach((vals, k) => {
+      c.strokeStyle = CURVE_COLORS[k % 4]; c.lineWidth = 3; c.beginPath();
+      vals.forEach((v, i) => { i ? c.lineTo(X(s.t[i]), Y(v)) : c.moveTo(X(s.t[i]), Y(v)); });
+      c.stroke();
+      c.fillStyle = CURVE_COLORS[k % 4]; c.textAlign = 'left';
+      c.fillText(s.names[k], L + 4 + k * 150, 18);
+    });
+  }
+
   function showResult(m, comments, record) {
     const shown = record ? record.m : m;
     metricsEl.innerHTML = '向き：' + viewLabel(shown) + '<br>' +
       rowsOf(shown).map(r => escapeHtml(r[0] + '：' + r[1].toFixed(r[2]) + r[3])).join('<br>');
+    const rec = record || (shownRecord && shownRecord.m === m ? shownRecord : null);
+    drawCurve(rec && rec.series);
     const list = record ? record.comments : comments;
     commentsEl.innerHTML = list.map(t => '<div class="comment">' + escapeHtml(t) + '</div>').join('');
   }
@@ -1293,6 +1335,9 @@
   // 撮影の下のボタン（重ね・手直し）と、お客様に渡す画像のボタンの出し入れ
   function showTools() {
     const canEdit = !!(frozen && shot && shownRecord && shownRecord.date === shot.date && editIds(shownRecord.m.view).length);
+    const v = VIEWS[currentView];
+    sweepBtn.hidden = !(source === 'camera' && running && (!frozen || sweep) && v && v.motion && !v.face);
+    sweepBtn.textContent = sweep ? 'やめる' : '動きを測る（' + SWEEP_SEC + '秒）';
     ghostBtn.hidden = !(source === 'camera' && running && !frozen && ghostImg);
     ghostBtn.textContent = '前回を重ねる：' + GHOST[ghostLevel].t;
     editBtn.hidden = !canEdit || !!editing;
@@ -1361,6 +1406,67 @@
     return list.filter(r => groupOf(r.m) === groupOf(record.m) && r.date < record.date).pop() || null;
   }
 
+  // ---- 連続で測る（動きの検査） ----
+  // 数秒のあいだ読み続け、一番大きく動いた瞬間を自動で記録する。映像は残さず、その一枚だけ残す
+  const SWEEP_SEC = 6;
+  const sweepBtn = document.getElementById('sweepBtn');
+  let sweep = null, pendingSeries = null;
+  // 大きいほど可動域が大きい値の合計（％の行は距離なので除く）
+  function sweepScore(m) { return m.rows.filter(r => r[3] !== '％').reduce((s, r) => s + r[1], 0); }
+  function sweepStep() {
+    const m = latest;
+    if (!m || m.unclear || m.wrongSide) return;
+    const sc = sweepScore(m), now = performance.now();
+    if (!sweep.best || sc > sweep.best.score) {
+      sweep.best = { score: sc, m: m, read: lastRead, img: copyCanvas(cleanCanvas), t: (now - sweep.start) / 1000 };
+    }
+    // 曲線の点（約0.2秒ごと）
+    if (now - sweep.lastSample >= 200) {
+      sweep.lastSample = now;
+      sweep.samples.push({ t: (now - sweep.start) / 1000, vals: m.rows.filter(r => r[3] !== '％').map(r => r[1]) });
+    }
+    const left = Math.max(0, Math.ceil((sweep.end - performance.now()) / 1000));
+    statusEl.textContent = 'ゆっくり大きく動かしてもらってください。あと' + left + '秒（今までの最大 ' +
+      sweep.best.m.rows.map(r => r[1].toFixed(r[2]) + r[3]).join(' / ') + '）';
+  }
+  function endSweep(ok) {
+    const s = sweep;
+    clearInterval(s.timer);
+    sweep = null;
+    shootBtn.disabled = false;
+    if (!ok || frozen || !running) { statusEl.textContent = guideText(); showTools(); return; }
+    if (!s.best) { statusEl.textContent = '体がうまく読み取れませんでした。映し直して、もう一度測ってください。'; showTools(); return; }
+    // 一番大きかった瞬間を撮影したことにして、いつもの記録の流れに渡す
+    latest = s.best.m;
+    latest.moving = false;
+    // 曲線は、最大の瞬間の記録と一緒に残す
+    const names = latest.rows.filter(r => r[3] !== '％').map(r => r[0].replace(/（.*）/, ''));
+    pendingSeries = s.samples.length >= 3 ? {
+      m: latest, sec: SWEEP_SEC, peak: Math.round(s.best.t * 10) / 10, names: names,
+      t: s.samples.map(x => Math.round(x.t * 10) / 10),
+      v: names.map((_, k) => s.samples.map(x => Math.round(x.vals[k] * 10) / 10))
+    } : null;
+    lastRead = s.best.read;
+    cleanCtx.drawImage(s.best.img, 0, 0);
+    showTools();
+    shoot();
+  }
+  sweepBtn.addEventListener('click', () => {
+    if (sweep) { endSweep(false); return; }
+    if (!nameEl.value.trim()) { alert('お名前を入れてから測ってください。'); return; }
+    frames = [];
+    const t0 = performance.now();
+    sweep = { start: t0, end: t0 + SWEEP_SEC * 1000, best: null, timer: null, samples: [], lastSample: 0 };
+    sweep.timer = setInterval(() => {
+      if (!sweep) return;
+      if (frozen || !running) endSweep(false);
+      else if (performance.now() >= sweep.end) endSweep(true);
+    }, 200);
+    shootBtn.disabled = true;
+    statusEl.textContent = 'ゆっくり大きく動かしてもらってください。あと' + SWEEP_SEC + '秒';
+    showTools();
+  });
+
   async function shoot() {
     const name = nameEl.value.trim();
     if (!name) { alert('お名前を入れてから撮影してください。'); return; }
@@ -1394,6 +1500,8 @@
       record = { date: when.toISOString(), saved: new Date().toISOString(), m: m, comments: makeComments(m, list, when), thumb: thumb, ghost: ghost };
       const memo = memoEl.value.trim();
       if (memo) record.memo = memo;
+      if (pendingSeries && pendingSeries.m === m) { const s = Object.assign({}, pendingSeries); delete s.m; record.series = s; }
+      pendingSeries = null;
       list.push(record);
       // 古い写真を後から足すこともあるため、日時の順に並べ直す
       list.sort((a, b) => a.date.localeCompare(b.date));
@@ -1945,6 +2053,7 @@
   // ---- イベント ----
   const $id = (x) => document.getElementById(x);
   function applyView() {
+    if (sweep) endSweep(false);
     currentView = mode === 'posture' ? postureView
       : MOTIONS[motion].side ? motion + '_' + motionSide
       : MOTIONS[motion].hand ? motion + '_' + motionHand : motion;
