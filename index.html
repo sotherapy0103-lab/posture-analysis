@@ -24,7 +24,15 @@
   button{font-size:16px;padding:10px 14px;border:0;border-radius:8px;background:#2f4f4f;color:#fff;cursor:pointer;margin:6px 6px 6px 0}
   button.sub{background:#8aa39c}
   button:disabled{background:#bbb;cursor:default}
-  input[type=text]{font-size:16px;padding:8px;width:100%;box-sizing:border-box;border:1px solid #bbb;border-radius:6px;margin-top:4px}
+  .clients{margin:8px 0 4px}
+  .clients .cap{font-size:13px;color:#444;margin:0 0 4px}
+  #clientRows{display:flex;flex-direction:column;gap:4px;margin-top:6px}
+  #clientRows button{margin:0;display:flex;justify-content:space-between;align-items:center;gap:8px;background:#eef3f1;color:#222;padding:10px 12px;text-align:left;font-size:15px}
+  #clientRows button small{color:#666;font-size:12px;white-space:nowrap}
+  #clientRows button.sel{background:#2f4f4f;color:#fff}
+  #clientRows button.sel small{color:#dde}
+  #moreClients{margin:6px 0 0;width:100%}
+  input[type=search],input[type=text]{font-size:16px;padding:8px;width:100%;box-sizing:border-box;border:1px solid #bbb;border-radius:6px;margin-top:4px}
   .note{font-size:12px;color:#666;line-height:1.6}
   .metric{font-size:15px;line-height:1.9}
   .comment{background:#fff8e6;border-left:4px solid #e0a800;padding:8px 10px;margin:6px 0;border-radius:4px;font-size:14px;line-height:1.7}
@@ -122,6 +130,12 @@
     <label class="note" for="name">お客様のお名前（記録を分けるため・必須）</label>
     <input id="name" type="text" placeholder="例: 山田 花子様" list="names" autocomplete="off">
     <datalist id="names"></datalist>
+    <div id="clientBox" class="clients" hidden>
+      <p class="cap">記録のあるお客様（押すと選べます）</p>
+      <input id="clientFilter" type="search" placeholder="お名前で絞り込む" autocomplete="off">
+      <div id="clientRows"></div>
+      <button id="moreClients" type="button" class="sub" hidden>もっと見る</button>
+    </div>
 
     <h3>解析結果</h3>
     <div id="metrics" class="metric note">まだ撮影していません。</div>
@@ -1156,7 +1170,51 @@
     const db = await openDb();
     const names = await request(clients(db, 'readonly').getAllKeys());
     document.getElementById('names').innerHTML = names.map(n => '<option value="' + escapeHtml(n) + '"></option>').join('');
+    await renderClients();
   }
+
+  // ---- 記録のあるお客様の一覧（iPhone では入力候補が出ないため、アプリの中に並べる） ----
+  const clientBox = document.getElementById('clientBox'), clientRows = document.getElementById('clientRows');
+  const clientFilter = document.getElementById('clientFilter'), moreClients = document.getElementById('moreClients');
+  const FIRST_CLIENTS = 5;
+  let clientSummary = [], allClientsOpen = false;
+  async function renderClients() {
+    const store = clients(await openDb(), 'readonly');
+    const [names, lists] = await Promise.all([request(store.getAllKeys()), request(store.getAll())]);
+    clientSummary = names.map((n, i) => ({
+      name: n, count: lists[i].length,
+      last: lists[i].reduce((a, r) => (r.date > a ? r.date : a), '')
+    })).filter(c => c.count).sort((a, b) => b.last.localeCompare(a.last)); // 新しく撮った方が上
+    drawClients();
+  }
+  function drawClients() {
+    clientBox.hidden = !clientSummary.length;
+    const q = clientFilter.value.trim(), now = nameEl.value.trim();
+    const hit = clientSummary.filter(c => !q || c.name.includes(q));
+    const shown = q || allClientsOpen ? hit : hit.slice(0, FIRST_CLIENTS);
+    clientRows.innerHTML = hit.length ? '' : '<span class="note">見つかりません。</span>';
+    shown.forEach((c) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      if (c.name === now) b.className = 'sel';
+      const n = document.createElement('span'), s = document.createElement('small');
+      n.textContent = c.name;
+      s.textContent = c.count + '件・最終 ' + fmtDate(c.last).split(' ')[0];
+      b.append(n, s);
+      b.addEventListener('click', () => {
+        nameEl.value = c.name;
+        shownRecord = null;
+        renderHistory();
+        showLatestCompare();
+        drawClients();
+      });
+      clientRows.appendChild(b);
+    });
+    moreClients.hidden = !!q || allClientsOpen || hit.length <= FIRST_CLIENTS;
+    moreClients.textContent = 'もっと見る（あと' + (hit.length - FIRST_CLIENTS) + '人）';
+  }
+  clientFilter.addEventListener('input', drawClients);
+  moreClients.addEventListener('click', () => { allClientsOpen = true; drawClients(); });
 
   // 撮らなくても、直近の記録とその前の記録を並べて見せる
   async function showLatestCompare() {
@@ -1217,7 +1275,7 @@
   startBtn.addEventListener('click', startCamera);
   shootBtn.addEventListener('click', shoot);
   resumeBtn.addEventListener('click', resume);
-  nameEl.addEventListener('change', () => { shownRecord = null; renderHistory(); showLatestCompare(); });
+  nameEl.addEventListener('change', () => { shownRecord = null; renderHistory(); showLatestCompare(); drawClients(); });
   clearBtn.addEventListener('click', async () => {
     const name = nameEl.value.trim();
     if (!name) { alert('お名前を入れてください。'); return; }
@@ -1225,6 +1283,7 @@
     await deleteList(name);
     compareEl.innerHTML = '記録を消しました。';
     renderHistory();
+    renderNames(); // 一覧と入力候補からも外す
   });
   // iPhone の Safari のタブで開いているときだけ、ホーム画面のアイコンから開くよう案内する
   if (navigator.standalone === false) $id('safariNote').hidden = false;
