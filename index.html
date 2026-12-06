@@ -3,8 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <!-- 通信先の決まり（CSP）：部品の配布元（jsDelivr・Google）以外への通信をブラウザに止めさせる -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; connect-src https://cdn.jsdelivr.net https://storage.googleapis.com; style-src 'unsafe-inline'; img-src data: blob:; media-src blob: mediastream:; worker-src blob:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; connect-src https://cdn.jsdelivr.net https://storage.googleapis.com; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src blob: mediastream:; worker-src blob:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- iPhone でホーム画面に追加したとき、Safari とは別のアプリとして開く -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="姿勢分析">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" type="image/png" href="icon.png">
 <title>姿勢分析（院内用）</title>
 <style>
   body{font-family:"Yu Gothic UI","Meiryo",sans-serif;margin:0;background:#f4f6f5;color:#222}
@@ -28,6 +33,7 @@
   .hist img{height:90px;border-radius:6px;cursor:pointer;border:2px solid transparent;display:block}
   .hist img.sel{border-color:#2f4f4f}
   .warn{background:#fdecea;color:#7a1f1f;padding:8px 10px;border-radius:6px;font-size:13px;line-height:1.6;margin-top:8px}
+  #safariNote{grid-column:1/-1;margin:0}
   .views{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
   .views button{margin:0;flex:1;background:#e3e9e7;color:#222;padding:10px 4px;white-space:nowrap}
   .views button.sel{background:#2f4f4f;color:#fff}
@@ -53,6 +59,7 @@
 <body>
 <header><h1>姿勢分析（院内用）</h1></header>
 <main>
+  <div id="safariNote" class="warn" hidden>今はSafariの画面で開いています。Safariでは、しばらく開かないと記録が消えることがあります。共有ボタン（□に↑）→「ホーム画面に追加」でアイコンを作り、そこから開いてください。なお、Safariで撮った記録はアイコンの方には出ません（「控えを書き出す」「控えを読み込む」で移せます）。</div>
   <section class="card">
     <div id="modes" class="views">
       <button type="button" data-mode="posture" class="sel">姿勢</button>
@@ -78,7 +85,7 @@
       <button type="button" data-motion="banzaiSide" class="sel">腕を前に上げる<small>横から撮る</small></button>
       <button type="button" data-motion="banzai">腕を横に上げる<small>正面から撮る</small></button>
       <button type="button" data-motion="keppatsu">結髪<small>正面から撮る</small></button>
-      <button type="button" data-motion="kettai">結帯<small>後ろから撮る</small></button>
+      <button type="button" data-motion="kettai">結帯<small>後ろから撮る・片手ずつ</small></button>
       <button type="button" data-motion="flex">前屈<small>横から撮る</small></button>
       <button type="button" data-motion="ext">後屈<small>横から撮る</small></button>
       <button type="button" data-motion="bendR">側屈 右<small>正面から撮る</small></button>
@@ -95,6 +102,10 @@
     <div id="sides" class="views" hidden>
       <button type="button" data-side="right" class="sel">右側をカメラへ</button>
       <button type="button" data-side="left">左側をカメラへ</button>
+    </div>
+    <div id="hands" class="views" hidden>
+      <button type="button" data-hand="right" class="sel">右手</button>
+      <button type="button" data-hand="left">左手</button>
     </div>
     <div id="stage"><canvas id="view" width="1280" height="720"></canvas></div>
     <video id="video" playsinline muted></video>
@@ -167,7 +178,7 @@
     banzai: { label: '腕を横に上げる', guide: '正面を向き、両腕を体の横からできるところまで上げて止めてもらう。' },
     banzaiSide: { label: '腕を前に上げる', side: true, guide: '横を向き、カメラ側の腕を体の前からできるところまで上げて止めてもらう。' },
     keppatsu: { label: '結髪', guide: '正面を向き、手を頭の後ろへ回して肘を開いて止めてもらう。' },
-    kettai: { label: '結帯', guide: '後ろを向き、手を背中の上の方へ回して止めてもらう。' },
+    kettai: { label: '結帯', hand: true, guide: '後ろを向き、選んだ方の手を背中に回して、できるところまで上へ上げて止めてもらう。反対の手は下ろしたまま。' },
     flex: { label: '前屈', side: true, guide: '横を向き、膝を伸ばして前に曲げて止めてもらう。' },
     ext: { label: '後屈', side: true, guide: '横を向き、後ろへ反って止めてもらう。支えられる位置で。' },
     bendR: { label: '側屈 右', guide: '正面を向き、お客様の右へ体を倒して止めてもらう。' },
@@ -188,11 +199,18 @@
     : ['banzaiSide', 'banzai', 'keppatsu', 'kettai'].includes(id) ? 'shoulder' : 'trunk';
   Object.keys(MOTIONS).forEach((id) => {
     const mo = MOTIONS[id];
+    if (mo.hand) { // 片手ずつ行う検査
+      VIEWS[id + '_right'] = { label: mo.label + '・右手', motion: id, hand: 'right' };
+      VIEWS[id + '_left'] = { label: mo.label + '・左手', motion: id, hand: 'left' };
+      return;
+    }
     if (!mo.side) { VIEWS[id] = { label: mo.label, motion: id }; return; }
     VIEWS[id + '_right'] = { label: mo.label + '・右側', motion: id, dir: 1, arm: [12, 14, 16, 20, 24] };
     VIEWS[id + '_left'] = { label: mo.label + '・左側', motion: id, dir: -1, arm: [11, 13, 15, 19, 23] };
   });
-  let mode = 'posture', postureView = 'front', motion = 'banzaiSide', motionSide = 'right';
+  // 片手ずつにする前の結帯（両手を同時に撮った記録）を表示するため
+  VIEWS.kettai = { label: '結帯（両手）', motion: 'kettai' };
+  let mode = 'posture', postureView = 'front', motion = 'banzaiSide', motionSide = 'right', motionHand = 'right';
   let currentView = 'front';
   let sitting = false; // 座位（顔には使わない）
 
@@ -241,8 +259,158 @@
       : '解析中です。お客様を全身が入るように映してください。';
   }
 
+  // ---- スマホの傾き（水平の目印） ----
+  let gravity = null, motionAsked = false;
+  function listenMotion() {
+    window.addEventListener('devicemotion', (e) => {
+      const g = e.accelerationIncludingGravity;
+      if (!g || typeof g.x !== 'number' || typeof g.y !== 'number' || typeof g.z !== 'number') return;
+      const k = 0.15, t = performance.now(); // 手の揺れをならす
+      gravity = gravity
+        ? { x: gravity.x + (g.x - gravity.x) * k, y: gravity.y + (g.y - gravity.y) * k, z: gravity.z + (g.z - gravity.z) * k, t: t }
+        : { x: g.x, y: g.y, z: g.z, t: t };
+    });
+  }
+  async function askMotion() {
+    if (motionAsked) return;
+    motionAsked = true;
+    const D = window.DeviceMotionEvent;
+    if (!D) return;
+    try {
+      // iPhone は「モーションと画面の向き」の許可が要る。断られたら目印なしで続ける
+      if (typeof D.requestPermission === 'function' && (await D.requestPermission()) !== 'granted') return;
+      listenMotion();
+    } catch (e) { /* 目印なしで続ける */ }
+  }
+  // 画面の面の中で、重力の向きが縦（または横）の線から何度ずれているか。縦持ち・横持ちのどちらでも使える
+  function phoneTilt() {
+    if (!gravity || performance.now() - gravity.t > 1000) return null;
+    const n = Math.hypot(gravity.x, gravity.y, gravity.z);
+    if (!n || Math.hypot(gravity.x, gravity.y) < n * 0.5) return null; // 上か下を大きく向けて構えている
+    const a = Math.atan2(gravity.x, gravity.y) * 180 / Math.PI;
+    let r = ((a % 90) + 90) % 90;
+    if (r > 45) r = 90 - r;
+    return r;
+  }
+  // 本当の水平が、画面の上でどの角度に見えるか（度。＋は右へ下がる）。スマホを縦に構えていなければ null
+  function horizonAngle() {
+    if (!gravity || performance.now() - gravity.t > 1000) return null;
+    const n = Math.hypot(gravity.x, gravity.y, gravity.z);
+    if (!n || Math.hypot(gravity.x, gravity.y) < n * 0.5) return null;
+    // 端末の向き（縦持ち・横持ち）に合わせて、重力の向きを画面の向きへ回す
+    const a = ((screen.orientation && screen.orientation.angle) || window.orientation || 0) * Math.PI / 180;
+    const sx = gravity.x * Math.cos(a) - gravity.y * Math.sin(a);
+    const sy = gravity.x * Math.sin(a) + gravity.y * Math.cos(a);
+    // 重力に直角な向きが水平。線なので、機種によって重力の正負が逆でも同じ線になる
+    let d = Math.atan2(sx, sy) * 180 / Math.PI;
+    if (d > 90) d -= 180;
+    if (d <= -90) d += 180;
+    return d;
+  }
+  // 画面の真ん中に、本当の水平を示す線を引く（水平なら緑、少し傾けば黄、大きく傾けば赤）
+  function drawHorizon(W, H) {
+    const d = horizonAngle(), t = phoneTilt();
+    if (d === null || t === null) return;
+    const r = d * Math.PI / 180, L = Math.hypot(W, H);
+    const c = { x: W / 2, y: H / 2 }, ux = Math.cos(r) * L, uy = Math.sin(r) * L;
+    drawLine({ x: c.x - ux, y: c.y - uy }, { x: c.x + ux, y: c.y + uy },
+      t <= 1 ? 'rgba(125,255,154,0.9)' : t <= 2 ? 'rgba(255,213,74,0.9)' : 'rgba(255,107,107,0.9)', 3);
+  }
+  // マス目（短い辺を8等分）。スマホの傾きが分かる時は、縦の線が本当の真下を向くように回す
+  function drawGrid(W, H) {
+    const d = horizonAngle(), step = Math.min(W, H) / 8, L = Math.hypot(W, H), n = Math.ceil(L / step);
+    ctx.save();
+    ctx.translate(W / 2, H / 2);
+    ctx.rotate((d === null ? 0 : d) * Math.PI / 180);
+    ctx.lineWidth = Math.max(1, Math.min(W, H) / 400);
+    for (let k = -n; k <= n; k++) {
+      ctx.strokeStyle = k === 0 ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.22)'; // 真ん中の縦線は少し濃く
+      ctx.beginPath(); ctx.moveTo(k * step, -L); ctx.lineTo(k * step, L); ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+      ctx.beginPath(); ctx.moveTo(-L, k * step); ctx.lineTo(L, k * step); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  // スマホの傾きが、そのまま数値に入る向き・検査
+  function tiltMatters(view) {
+    const v = VIEWS[view];
+    return !!v && !v.face && (!v.motion || ['flex', 'ext', 'bendR', 'bendL'].includes(v.motion));
+  }
+
+  // ---- 読み取りのならし ----
+  // 一コマだけだと点が揺れるため、直近1秒の読み取りの中央値を使う
+  const SMOOTH_MS = 1000, SMOOTH_MAX = 15;
+  let frames = [];
+  function median(a) {
+    const s = a.slice().sort((x, y) => x - y), h = s.length >> 1;
+    return s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2;
+  }
+  function medianOf(list) {
+    if (list.length === 1) return list[0];
+    return list[0].map((first, i) => {
+      const o = {};
+      ['x', 'y', 'z', 'visibility'].forEach((k) => {
+        if (typeof first[k] === 'number') o[k] = median(list.map(l => l[i][k]));
+      });
+      return o;
+    });
+  }
+  // ならす窓の中で、見張る点が一番大きく動いた幅（scale との比）
+  function movement(ids, W, H, scale) {
+    if (frames.length < 3) return 0;
+    let worst = 0;
+    ids.forEach((i) => {
+      const xs = frames.map(f => f.lm[i].x * W), ys = frames.map(f => f.lm[i].y * H);
+      worst = Math.max(worst, Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)));
+    });
+    return worst / (scale || 1);
+  }
+  function steadyIds() {
+    const id = VIEWS[currentView].motion;
+    if (['banzai', 'banzaiSide', 'keppatsu', 'kettai'].includes(id)) return [11, 12, 13, 14, 15, 16];
+    if (id && isNeck(id)) return [0, 7, 8, 11, 12];
+    return [0, 11, 12, 23, 24];
+  }
+  function torsoOf(lm, W, H) {
+    return Math.hypot((lm[11].x + lm[12].x - lm[23].x - lm[24].x) / 2 * W, (lm[11].y + lm[12].y - lm[23].y - lm[24].y) / 2 * H) || 1;
+  }
+
+  // ---- 見え方・向きの確かめ ----
+  // 画面の外にある、または隠れて見えにくい点があるか
+  function unclearOf(lm, ids) {
+    return ids.some(i => (typeof lm[i].visibility === 'number' && lm[i].visibility < 0.5) ||
+      lm[i].x < 0 || lm[i].x > 1 || lm[i].y < 0 || lm[i].y > 1);
+  }
+  // 体が画面のどちらを向いているか（1＝右、-1＝左、0＝分からない）。足先とかかとで見て、足が見えなければ鼻と耳で見る
+  function facingOf(lm, W, H) {
+    const p = (i) => ({ x: lm[i].x * W, y: lm[i].y * H });
+    const ok = (i) => !unclearOf(lm, [i]);
+    const feet = [[29, 31], [30, 32]].filter(([heel, toe]) => ok(heel) && ok(toe));
+    if (feet.length) {
+      const d = feet.reduce((s, [heel, toe]) => s + p(toe).x - p(heel).x, 0) / feet.length;
+      if (Math.abs(d) > torsoOf(lm, W, H) * 0.1) return Math.sign(d);
+    }
+    const ear = { x: (p(7).x + p(8).x) / 2, y: (p(7).y + p(8).y) / 2 };
+    const sh = { x: (p(11).x + p(12).x) / 2, y: (p(11).y + p(12).y) / 2 };
+    const neck = Math.hypot(ear.x - sh.x, ear.y - sh.y) || 1;
+    const d = p(0).x - ear.x;
+    if (ok(0) && Math.abs(d) > neck * 0.2) return Math.sign(d);
+    return 0;
+  }
+  // 選んだ向き（右側面など）と、実際に体が向いている側が逆なら、その知らせの文
+  function wrongSideText(v, d) {
+    if (!v.dir || !d || d === v.dir) return '';
+    const turn = d > 0 ? '右' : '左';
+    return 'お客様が画面の' + turn + 'を向いています。' + (v.motion ? '「' + turn + '側をカメラへ」' : '「' + turn + '側面」') +
+      'を選び直すか、反対を向いてもらってください。';
+  }
+  // 画面の右が下がる（＋）とき、お客様のどちら側が下か。正面と顔は左右が逆、後ろ姿はそのまま
+  function lowSide(t, view) { return (t > 0) === (view === 'back') ? '右' : '左'; }
+
   // ---- カメラ ----
   async function startCamera() {
+    startBtn.disabled = true; // 許可を待つ間の二度押しを防ぐ
+    await askMotion();
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         // スマホでは背面カメラ（お客様を撮る側）を優先する
@@ -252,12 +420,14 @@
       await video.play();
       running = true;
       frozen = false;
+      frames = [];
       shootBtn.disabled = false;
       resumeBtn.disabled = true;
       startBtn.disabled = true;
       statusEl.textContent = guideText();
       loop();
     } catch (e) {
+      startBtn.disabled = false;
       statusEl.textContent = 'カメラを開けませんでした（' + e.message + '）。ブラウザのカメラ許可を確認してください。';
     }
   }
@@ -285,18 +455,31 @@
     const W = view.width, H = view.height;
     ctx.clearRect(0, 0, W, H);
     ctx.drawImage(res.image, 0, 0, W, H);
+    drawGrid(W, H); // マス目と水平線は体の線の下に敷く。お客様が映る前から構えを合わせられる
+    drawHorizon(W, H);
     // 向きを切り替えた直後に、前の読み取り結果が遅れて届くことがある
     const isFaceResult = 'multiFaceLandmarks' in res || !('poseLandmarks' in res) && VIEWS[currentView].face;
     if (isFaceResult !== !!VIEWS[currentView].face) return;
-    const lm = isFaceResult ? res.multiFaceLandmarks && res.multiFaceLandmarks[0] : res.poseLandmarks;
-    if (lm) {
+    const raw = isFaceResult ? res.multiFaceLandmarks && res.multiFaceLandmarks[0] : res.poseLandmarks;
+    if (raw) {
+      const now = performance.now();
+      frames.push({ t: now, lm: raw, world: res.world });
+      frames = frames.filter(f => now - f.t <= SMOOTH_MS).slice(-SMOOTH_MAX);
+      const lm = medianOf(frames.map(f => f.lm));
+      const world = frames.every(f => f.world) ? medianOf(frames.map(f => f.world)) : res.world;
       latest = isFaceResult ? computeFace(lm, W, H)
-        : VIEWS[currentView].motion ? computeMotion(lm, res.world, W, H) : computeMetrics(lm, W, H);
+        : VIEWS[currentView].motion ? computeMotion(lm, world, W, H) : computeMetrics(lm, W, H);
+      latest.moving = isFaceResult
+        ? movement([1, 33, 263, 152], W, H, Math.hypot((lm[263].x - lm[33].x) * W, (lm[263].y - lm[33].y) * H)) > 0.1
+        : movement(steadyIds(), W, H, torsoOf(lm, W, H)) > 0.07;
+      latest.phoneTilt = phoneTilt();
       if (isFaceResult) drawFace(lm, W, H, latest);
       else if (VIEWS[currentView].motion) drawMotion(lm, W, H, latest);
       else drawOverlay(lm, W, H, latest);
+      drawMarks(latest, W, H);
       showResult(latest, makeComments(latest), null);
     } else {
+      frames = [];
       latest = null;
       metricsEl.textContent = isFaceResult ? '顔が映っていません。' : 'お客様が映っていません。';
       commentsEl.innerHTML = '';
@@ -328,7 +511,7 @@
     const mid = (a, b) => ({ x: (p(a).x + p(b).x) / 2, y: (p(a).y + p(b).y) / 2 });
     const shC = mid(11, 12), hipC = mid(23, 24);
     const torso = Math.hypot(shC.x - hipC.x, shC.y - hipC.y) || 1;
-    let rows = [], used = [11, 12, 23, 24];
+    let rows = [], used = [11, 12, 23, 24], wrongHand = '';
 
     if (isNeck(id)) {
       const seen = (i) => lm[i].visibility === undefined || lm[i].visibility >= 0.5;
@@ -352,19 +535,31 @@
         used = [0, 11, 12];
         rows = [['肩に対する顔の向き（参考値）', id === 'neckRotR' ? t : -t, 0, '°']];
       }
-    } else if (id === 'banzai' || id === 'keppatsu' || id === 'kettai') {
-      const arms = armsByClient(p, id === 'kettai');
-      const both = [['右', arms.right], ['左', arms.left]];
-      used = used.concat(13, 14, 15, 16);
-      both.forEach(([name, a]) => {
+    } else if (id === 'banzai' || id === 'keppatsu') {
+      const arms = armsByClient(p, false);
+      // 結髪は頭の後ろに回した手首が正面から隠れるため、見え方の確かめは肘までにする
+      used = used.concat(id === 'banzai' ? [13, 14, 15, 16] : [13, 14]);
+      [['右', arms.right], ['左', arms.left]].forEach(([name, a]) => {
         if (id === 'banzai') rows.push([name + '腕の上がり', armUp(p, a), 0, '°']);
         if (id === 'keppatsu') {
           const head = mid(7, 8), wr = p(a[2]);
           rows.push([name + '肘の上がり', armUp(p, a), 0, '°']);
           rows.push([name + '手と頭の距離（胴比）', Math.hypot(wr.x - head.x, wr.y - head.y) / torso * 100, 0, '％']);
         }
-        if (id === 'kettai') rows.push([name + '手首の高さ（腰0・肩100）', (hipC.y - p(a[2]).y) / torso * 100, 0, '']);
       });
+    } else if (id === 'kettai') {
+      // 片手ずつ撮る。後ろ姿なので、お客様の右手は画面の右
+      const arms = armsByClient(p, true);
+      const right = v.hand === 'right';
+      const mine = right ? arms.right : arms.left, other = right ? arms.left : arms.right;
+      const height = (a) => (hipC.y - p(a[2]).y) / torso * 100;
+      used = used.concat(mine[1], mine[2]);
+      rows = [[(right ? '右' : '左') + '手首の高さ（腰0・肩100）', height(mine), 0, '']];
+      // 選んでいない方の手の方がずっと高い＝反対の手を回している
+      if (height(other) - height(mine) > 30) {
+        const o = right ? '左' : '右';
+        wrongHand = 'お客様は' + o + '手を回しているようです。「' + o + '手」を選び直してください。';
+      }
     } else if (id === 'banzaiSide') {
       used = v.arm.slice(0, 3);
       rows = [['腕の上がり', armUp(p, v.arm), 0, '°']];
@@ -388,20 +583,37 @@
       const t = twist(12, 11) - twist(24, 23); // 正＝右へのねじり
       rows = [['腰に対する肩のねじれ（参考値）', id === 'rotR' ? t : -t, 0, '°']];
     }
-    const unclear = used.some(i => lm[i].visibility !== undefined && lm[i].visibility < 0.5);
-    return { view: currentView, sit: sitting, rows: rows, unclear: unclear };
+    return {
+      view: currentView, sit: sitting, rows: rows, unclear: unclearOf(lm, used),
+      wrongSide: wrongHand || (v.dir ? wrongSideText(v, facingOf(lm, W, H)) : '')
+    };
   }
 
-  function motionComments(m) {
+  // 結帯：今日撮った、反対の手の記録
+  function sameDayOther(list, m) {
+    const v = VIEWS[m.view];
+    const key = v.motion + '_' + (v.hand === 'right' ? 'left' : 'right') + (m.sit ? '-sit' : '');
+    const today = new Date().toDateString();
+    return list.filter(r => groupOf(r.m) === key && new Date(r.date).toDateString() === today).pop() || null;
+  }
+
+  function motionComments(m, list) {
     const c = [];
-    const id = VIEWS[m.view].motion;
-    if (m.unclear) c.push('※ 体の一部がよく見えていません。全身を映して撮り直してください。');
-    if (id === 'banzai' || id === 'kettai') {
-      const d = m.rows[0][1] - m.rows[1][1];
-      const gap = id === 'banzai' ? 10 : 15;
-      c.push(Math.abs(d) >= gap
-        ? (d < 0 ? '右' : '左') + 'の方が' + (id === 'banzai' ? '上がりにくい' : '手が上まで届きにくい') + '傾向があります（目安）。'
-        : '左右の差は小さめです（目安）。');
+    const v = VIEWS[m.view], id = v.motion;
+    if (id === 'banzai') {
+      const r = m.rows[0][1], l = m.rows[1][1], d = r - l;
+      if (Math.min(r, l) < 20 && Math.abs(d) >= 10) c.push('片腕だけ上げているようです。左右を比べるには、両腕を上げてもらってください。');
+      else c.push(Math.abs(d) >= 10 ? (d < 0 ? '右' : '左') + 'の方が上がりにくい傾向があります（目安）。' : '左右の差は小さめです（目安）。');
+    }
+    if (id === 'kettai' && v.hand) {
+      const other = list && sameDayOther(list, m);
+      const o = v.hand === 'right' ? '左' : '右';
+      if (other) {
+        const d = (m.rows[0][1] - other.m.rows[0][1]) * (v.hand === 'right' ? 1 : -1); // 右−左
+        c.push(Math.abs(d) >= 15
+          ? (d < 0 ? '右' : '左') + '手の方が上まで届きにくい傾向があります（今日の' + o + '手の記録と比べて・目安）。'
+          : '今日の' + o + '手の記録と比べて、左右の差は小さめです（目安）。');
+      } else c.push(o + '手も撮ると、同じ日の記録どうしで左右を比べられます。');
     }
     if (isNeck(id)) c.push('※ 肩や上半身が一緒に動くと数値が変わります。首だけ動かしてもらってください。');
     if (id === 'rotR' || id === 'rotL' || id === 'neckRotR' || id === 'neckRotL') c.push('※ ねじりはカメラ1台の推定のため、ぶれが大きい参考値です。');
@@ -471,7 +683,7 @@
   function faceComments(m) {
     const c = [];
     if (m.turned) c.push('※ 顔が正面を向いていないようです。正面を向いて撮り直してください。');
-    const side = (v) => v > 0 ? '画面の右側' : '画面の左側';
+    const side = (v) => 'お客様の' + lowSide(v, 'face') + '（画面の' + (v > 0 ? '右' : '左') + '）';
     c.push(Math.abs(m.eyeTilt) >= 2
       ? '顔全体がやや傾き、目の高さは' + side(m.eyeTilt) + 'が下がって見えます。'
       : '目の高さはほぼ水平です。');
@@ -517,7 +729,10 @@
     const looksSide = (Math.hypot(ls.x - rs.x, ls.y - rs.y) / torso) < 0.35; // 肩幅が狭い＝横向き
     const v = VIEWS[currentView];
     if (!v.side) {
-      return { view: currentView, sit: sitting, looksSide, shoulderTilt: angleDeg(ls, rs), hipTilt: angleDeg(lh, rh) };
+      return {
+        view: currentView, sit: sitting, looksSide, unclear: unclearOf(lm, [11, 12, 23, 24]),
+        shoulderTilt: angleDeg(ls, rs), hipTilt: angleDeg(lh, rh)
+      };
     }
     // 横向きはカメラ側の耳・肩・腰だけを使う（反対側は隠れて不正確なため）
     const ear = p(v.ids[0]), sh = p(v.ids[1]), hip = p(v.ids[2]);
@@ -526,14 +741,32 @@
       view: currentView,
       sit: sitting,
       looksSide,
+      unclear: unclearOf(lm, v.ids.slice(0, 3)),
+      wrongSide: wrongSideText(v, facingOf(lm, W, H)),
       headFwd: (ear.x - sh.x) * v.dir / len, // 正の値＝頭が前
       lean: Math.atan2((sh.x - hip.x) * v.dir, hip.y - sh.y) * 180 / Math.PI // 正の値＝前傾
     };
   }
 
-  function makeComments(m) {
-    if (VIEWS[m.view].face) return faceComments(m);
-    if (VIEWS[m.view].motion) return motionComments(m);
+  // 撮り方の注意（どの向き・検査でも共通）
+  function warnings(m) {
+    const c = [];
+    if (m.wrongSide) c.push('※ ' + m.wrongSide);
+    if (m.unclear) c.push('※ 体の一部が画面の外か、隠れて見えにくくなっています。その部分の数値は不確かです。');
+    if (m.moving) c.push('※ 動いている最中のようです。止まってから撮ってください。');
+    if (tiltMatters(m.view) && m.phoneTilt > 2) {
+      c.push('※ スマホが約' + m.phoneTilt.toFixed(1) + '°傾いています。その分だけ角度がずれます。画面左下が「スマホ水平 OK」になるように構えてください。');
+    }
+    return c;
+  }
+
+  // list（このお客様の記録）を渡すと、結帯は今日の反対の手と比べる
+  function makeComments(m, list) {
+    const v = VIEWS[m.view];
+    return warnings(m).concat(v.face ? faceComments(m) : v.motion ? motionComments(m, list) : postureComments(m));
+  }
+
+  function postureComments(m) {
     const c = [];
     if (VIEWS[m.view].side) {
       if (!m.looksSide) c.push('※ 体が真横を向いていないようです。向きを整えて撮り直してください。');
@@ -548,12 +781,16 @@
     if (m.looksSide) c.push('※ 体が横を向いているようです。' + VIEWS[m.view].label + 'を向けて撮り直してください。');
     [['肩', m.shoulderTilt], ['骨盤', m.hipTilt]].forEach(([part, t]) => {
       if (Math.abs(t) >= 3) {
-        c.push(part + 'の左右の高さに差の傾向があります（約' + Math.abs(t).toFixed(1) + '°）。' +
-          (t > 0 ? '画面の右側' : '画面の左側') + 'がやや下がって見えます。');
+        c.push(part + 'の左右の高さに差の傾向があります（約' + Math.abs(t).toFixed(1) + '°）。お客様の' +
+          lowSide(t, m.view) + '（画面の' + (t > 0 ? '右' : '左') + '）がやや下がって見えます。');
       } else {
         c.push(part + 'のラインはほぼ水平です。');
       }
     });
+    const d = m.shoulderTilt - m.hipTilt;
+    c.push(Math.abs(d) >= 3
+      ? '肩の線と骨盤の線が約' + Math.abs(d).toFixed(1) + '°食い違っています（この差はスマホの傾きに左右されません）。'
+      : '肩の線と骨盤の線の向きはほぼそろっています（この差はスマホの傾きに左右されません）。');
     return c;
   }
 
@@ -561,17 +798,21 @@
   function viewOf(m) { return m.view || (m.sideView ? 'oldSide' : 'front'); }
   function viewLabel(m) { return (VIEWS[viewOf(m)] ? VIEWS[viewOf(m)].label : '横（旧）') + (m.sit ? '・座位' : ''); }
   function groupOf(m) { return viewOf(m) + (m.sit ? '-sit' : ''); } // 比べるのは同じ組どうし
+  // 数値はどれも「画面の右が下がると＋」で記録している。表ではお客様の左右に読み替えて書く
   function rowsOf(m) {
     if (m.rows) return m.rows;
-    if (viewOf(m) === 'face') {
-      return [['目の線の傾き', m.eyeTilt, 1, '°'], ['眉の左右差', m.browDiff, 1, '°'],
-        ['口角の左右差', m.mouthDiff, 1, '°'], ['あごの中心ずれ', m.chinShift, 1, '％']];
+    const view = viewOf(m);
+    if (view === 'face') {
+      return [['目の線の傾き（＋はお客様の左が下）', m.eyeTilt, 1, '°'], ['眉の左右差（＋はお客様の左が下）', m.browDiff, 1, '°'],
+        ['口角の左右差（＋はお客様の左が下）', m.mouthDiff, 1, '°'], ['あごの中心ずれ（＋はお客様の左へ）', m.chinShift, 1, '％']];
     }
-    if ((VIEWS[viewOf(m)] || {}).side) {
+    if ((VIEWS[view] || {}).side) {
       return [['頭の前後ずれ（目安）', m.headFwd, 2, ''], ['上半身の傾き（＋が前）', m.lean, 1, '°']];
     }
-    if (viewOf(m) === 'oldSide') return [['頭の前後ずれ（目安）', m.headFwd, 2, '']];
-    return [['肩の傾き', m.shoulderTilt, 1, '°'], ['骨盤の傾き', m.hipTilt, 1, '°']];
+    if (view === 'oldSide') return [['頭の前後ずれ（目安）', m.headFwd, 2, '']];
+    const plus = '（＋はお客様の' + (view === 'back' ? '右' : '左') + 'が下）';
+    return [['肩の傾き' + plus, m.shoulderTilt, 1, '°'], ['骨盤の傾き' + plus, m.hipTilt, 1, '°'],
+      ['肩と骨盤の傾きの差', m.shoulderTilt - m.hipTilt, 1, '°']];
   }
 
   function showResult(m, comments, record) {
@@ -599,9 +840,10 @@
       if (!m.sit) drawLine(knee, ankle, '#ffb020', 6);
       (m.sit ? [ear, sh, hip, knee] : [ear, sh, hip, knee, ankle]).forEach(q => drawDot(q, '#ffffff'));
       drawLabel('頭 ' + m.headFwd.toFixed(2), { x: ear.x + 20, y: ear.y - 20 }, '#7ab8ff');
-      drawLabel('上半身 ' + m.lean.toFixed(1) + '°', { x: sh.x + 20, y: (sh.y + hip.y) / 2 }, '#00e5a8');
+      drawLabel('上半身 ' + (m.lean >= 0 ? '前へ' : '後ろへ') + Math.abs(m.lean).toFixed(1) + '°', { x: sh.x + 20, y: (sh.y + hip.y) / 2 }, '#00e5a8');
       return;
     }
+    const tiltText = (t) => Math.abs(t).toFixed(1) + '°' + (Math.abs(t) >= 0.5 ? ' ' + lowSide(t, m.view) + '下がり' : '');
     const ls = p(LM.L_SH), rs = p(LM.R_SH), lh = p(LM.L_HIP), rh = p(LM.R_HIP);
     const le = p(LM.L_EAR), re = p(LM.R_EAR);
     const hipC = { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 };
@@ -614,8 +856,18 @@
     drawLine(lh, rh, '#ffb020', 6);
     [ls, rs, lh, rh, le, re].forEach(q => drawDot(q, '#ffffff'));
 
-    drawLabel('肩 ' + m.shoulderTilt.toFixed(1) + '°', { x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2 - 18 }, '#00e5a8');
-    drawLabel('骨盤 ' + m.hipTilt.toFixed(1) + '°', { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 + 30 }, '#ffb020');
+    drawLabel('肩 ' + tiltText(m.shoulderTilt), { x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2 - 18 }, '#00e5a8');
+    drawLabel('骨盤 ' + tiltText(m.hipTilt), { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 + 30 }, '#ffb020');
+  }
+
+  // 画面の左下に、スマホの傾き（水平の目印）と、向きの取り違えを出す
+  function drawMarks(m, W, H) {
+    if (m.phoneTilt != null) {
+      const t = m.phoneTilt;
+      drawLabel(t <= 1 ? 'スマホ水平 OK' : 'スマホの傾き ' + t.toFixed(1) + '°', { x: 16, y: H - 24 },
+        t <= 1 ? '#7dff9a' : t <= 2 ? '#ffd54a' : '#ff6b6b');
+    }
+    if (m.wrongSide) drawLabel('向きが逆です', { x: 16, y: H - 64 }, '#ff6b6b');
   }
 
   function drawLine(a, b, color, width) {
@@ -681,42 +933,51 @@
   async function shoot() {
     const name = nameEl.value.trim();
     if (!name) { alert('お名前を入れてから撮影してください。'); return; }
-    if (!latest) { statusEl.textContent = '映っていません。映し直してから撮影してください。'; return; }
+    const m = latest;
+    if (!m) { statusEl.textContent = '映っていません。映し直してから撮影してください。'; return; }
+    // 向きの取り違えは数値が逆さになるため、記録しない
+    if (m.wrongSide) { statusEl.textContent = m.wrongSide; alert(m.wrongSide); return; }
+    // 数値が不確かになりそうなときは、記録する前に確かめる
+    const issues = [];
+    if (m.unclear) issues.push('体の一部が画面の外か、隠れて見えにくくなっています');
+    if (m.moving) issues.push('動いている最中のようです');
+    if (m.turned) issues.push('顔が正面を向いていないようです');
+    if (VIEWS[m.view].side ? m.looksSide === false : m.looksSide === true) issues.push('体の向きが、選んだ向きと合っていないようです');
+    if (tiltMatters(m.view) && m.phoneTilt > 2) issues.push('スマホが約' + m.phoneTilt.toFixed(1) + '°傾いています');
+    if (issues.length && !confirm(issues.join('。\n') + '。\n\nこのまま記録しますか？')) return;
 
     frozen = true;
     shootBtn.disabled = true;
     resumeBtn.disabled = false;
+    const thumb = thumbnail();
 
-    const comments = makeComments(latest);
-    const record = {
-      date: new Date().toISOString(),
-      m: latest,
-      comments: comments,
-      thumb: thumbnail()
-    };
-
-    let list;
+    let list, record;
     try {
       list = await getList(name);
+      record = { date: new Date().toISOString(), m: m, comments: makeComments(m, list), thumb: thumb };
       list.push(record);
-      // 件数の上限は向きごと
+      // 件数の上限は向きごと。比べる基準になる初回は残し、その次に古いものから消す
       const same = list.filter(r => groupOf(r.m) === groupOf(record.m));
-      if (same.length > MAX_PER_CLIENT) list.splice(list.indexOf(same[0]), 1);
+      if (same.length > MAX_PER_CLIENT) list.splice(list.indexOf(same[1]), 1);
       await putList(name, list);
     } catch (e) {
       alert('保存できませんでした。端末の空き容量を確認してください。');
       return;
     }
+    // 記録をブラウザの都合で消されにくくする（効くかどうかは端末しだい）
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
     shownRecord = record;
-    showResult(record.m, comments, null);
+    showResult(m, record.comments, null);
     renderCompare(list, record);
     await renderHistory();
+    renderNames();
     statusEl.textContent = '記録しました。上の向きを選ぶと、続けて次の向きを撮れます。';
   }
 
   function resume() {
     frozen = false;
+    frames = [];
     shownRecord = null;
     shootBtn.disabled = false;
     resumeBtn.disabled = true;
@@ -915,7 +1176,8 @@
   const $id = (x) => document.getElementById(x);
   function applyView() {
     currentView = mode === 'posture' ? postureView
-      : MOTIONS[motion].side ? motion + '_' + motionSide : motion;
+      : MOTIONS[motion].side ? motion + '_' + motionSide
+      : MOTIONS[motion].hand ? motion + '_' + motionHand : motion;
     $id('views').hidden = mode !== 'posture';
     $id('motions').hidden = mode !== 'motion';
     $id('parts').hidden = mode !== 'motion';
@@ -924,6 +1186,7 @@
       x.classList.toggle('sel', x.dataset.motion === motion);
     });
     $id('sides').hidden = !(mode === 'motion' && MOTIONS[motion].side);
+    $id('hands').hidden = !(mode === 'motion' && MOTIONS[motion].hand);
     $id('postures').hidden = !!VIEWS[currentView].face;
     latest = null; // 前の向きの解析結果を記録しない
     if (running) resume();
@@ -941,6 +1204,7 @@
   choose('views', 'view', v => { postureView = v; });
   choose('motions', 'motion', v => { motion = v; });
   choose('sides', 'side', v => { motionSide = v; });
+  choose('hands', 'hand', v => { motionHand = v; });
   // 部位を選ぶと、その部位の最初の検査に切り替える
   choose('parts', 'part', v => { motion = Object.keys(MOTIONS).find(id => partOf(id) === v); });
   const postureButtons = document.querySelectorAll('#postures button');
@@ -962,6 +1226,8 @@
     compareEl.innerHTML = '記録を消しました。';
     renderHistory();
   });
+  // iPhone の Safari のタブで開いているときだけ、ホーム画面のアイコンから開くよう案内する
+  if (navigator.standalone === false) $id('safariNote').hidden = false;
   renderHistory();
   renderNames();
 })();
