@@ -61,6 +61,14 @@
   .actions button:disabled{background:#d5d9d8 !important;color:#8b918f}
   .picks{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 8px;align-items:center;margin-bottom:8px;font-size:14px;color:#222}
   .picks select{font-size:16px;padding:8px;border:1px solid #bbb;border-radius:6px;width:100%;background:#fff}
+  #view.editing{touch-action:none;cursor:grab}
+  #waitNote{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.5);color:#fff;font-size:20px;font-weight:bold;text-align:center;padding:16px}
+  .tools{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
+  .tools button{margin:0;flex:1;font-size:14px;padding:10px 6px}
+  #backupNote{grid-column:1/-1;margin:0}
+  #backupNote button{margin:8px 8px 0 0;font-size:14px;padding:8px 12px}
+  #sharePreview{margin:8px 0;padding:8px;border:1px solid #ccd;border-radius:8px;background:#fafbfb}
+  #sharePreview img{width:100%;border-radius:6px;display:block;margin-bottom:6px}
   table{width:100%;border-collapse:collapse;font-size:14px}
   td,th{border-bottom:1px solid #eee;padding:6px 4px;text-align:left}
 </style>
@@ -69,6 +77,8 @@
 <header><h1>姿勢分析（院内用）</h1></header>
 <main>
   <div id="safariNote" class="warn" hidden>今はSafariの画面で開いています。Safariでは、しばらく開かないと記録が消えることがあります。共有ボタン（□に↑）→「ホーム画面に追加」でアイコンを作り、そこから開いてください。なお、Safariで撮った記録はアイコンの方には出ません（「控えを書き出す」「控えを読み込む」で移せます）。</div>
+  <div id="backupNote" class="warn" hidden><span id="backupText"></span><br>
+    <button id="backupNow" type="button">今すぐ控えを書き出す</button><button id="backupLater" type="button" class="sub">あとで</button></div>
   <section class="card">
     <div id="modes" class="views">
       <button type="button" data-mode="posture" class="sel">姿勢</button>
@@ -116,7 +126,7 @@
       <button type="button" data-hand="right" class="sel">右手</button>
       <button type="button" data-hand="left">左手</button>
     </div>
-    <div id="stage"><canvas id="view" width="1280" height="720"></canvas></div>
+    <div id="stage"><canvas id="view" width="1280" height="720"></canvas><div id="waitNote" hidden>このままお待ちください</div></div>
     <video id="video" playsinline muted></video>
     <p id="status" class="note">「①カメラ開始」を押し、お客様を全身が入るように映してください。</p>
     <div class="actions">
@@ -127,6 +137,12 @@
 記録</span></button>
       <button id="resumeBtn" type="button" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.5-5.8"/><path d="M20 3v5h-5"/></svg><span>もう一度
 映す</span></button>
+    </div>
+    <div class="tools">
+      <button id="ghostBtn" type="button" class="sub" hidden>前回を重ねる：うすく</button>
+      <button id="editBtn" type="button" class="sub" hidden>点を直す</button>
+      <button id="editDone" type="button" hidden>直し終える</button>
+      <button id="editCancel" type="button" class="sub" hidden>やめる</button>
     </div>
     <input id="photoFile" type="file" accept="image/*" hidden>
     <div class="warn">この解析は目安です。医療上の診断ではありません。カメラの角度や明るさで結果が変わります。写真と記録は、この端末の中だけに保存されます。</div>
@@ -150,6 +166,12 @@
     <h3>解析結果</h3>
     <div id="metrics" class="metric note">まだ撮影していません。</div>
     <div id="comments"></div>
+    <button id="shareBtn" type="button" hidden>お客様に渡す画像を作る</button>
+    <div id="sharePreview" hidden>
+      <img id="shareImg" alt="お客様に渡す画像">
+      <button id="shareSend" type="button">LINEなどで送る・保存する</button>
+      <button id="shareClose" type="button" class="sub">閉じる</button>
+    </div>
 
     <h3>記録の比較</h3>
     <div id="compare" class="note">お名前を入れて撮影すると、前回の記録と比べられます。</div>
@@ -163,6 +185,10 @@
     <button id="importBtn" type="button" class="sub"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4"/><path d="M7 8l5-5 5 5"/><path d="M4 20h16"/></svg>控えを読み込む</button>
     <input id="importFile" type="file" accept=".json,application/json" hidden>
     <p id="backupStatus" class="note">控えには、お客様のお名前と写真が入ります。人に送らないでください。</p>
+
+    <h3>院の設定</h3>
+    <label class="note" for="clinicName">院名（お客様に渡す画像の上に入ります）</label>
+    <input id="clinicName" type="text" placeholder="例: 〇〇整体院" autocomplete="off">
   </section>
 </main>
 
@@ -244,6 +270,19 @@
   let shownRecord = null; // 履歴から選んだ記録
   let source = 'camera';  // 'camera'＝カメラの映像、'photo'＝写真フォルダから選んだ一枚
   let photoCanvas = null; // 選んだ写真（長辺1280pxに縮めたもの）
+  let lastRead = null;    // 最後に読み取った点と、その時のスマホの傾き（記録・点の手直しに使う）
+  let shot = null;        // 直前に記録した一枚（点を手で直すための元の写真と点）
+  let editing = null;     // 点を手で直している最中の状態
+  const cleanCanvas = document.createElement('canvas'); // 線を引く前の写真
+  const cleanCtx = cleanCanvas.getContext('2d');
+
+  // 読み込みの待ち表示（重なっても数で数える）
+  const waitNote = document.getElementById('waitNote');
+  let waitCount = 0;
+  function waiting(on) {
+    waitCount = Math.max(0, waitCount + (on ? 1 : -1));
+    waitNote.hidden = waitCount === 0;
+  }
 
   // ---- 読み取りの部品（MediaPipe Tasks。版を固定し、必要になった時に読み込む） ----
   const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
@@ -259,13 +298,19 @@
   }
   // imageMode：写真は一枚ずつ読む（映像用の追いかけが、前のカメラ映像に引っ張られないように別に作る）
   function makeReader(kind, model, extra, toResult, imageMode) {
-    let task = null;
+    let task = null, ready = false;
     return {
       async send({ image }) {
         if (!task) {
           task = loadBase().then(({ v, files }) => v[kind].createFromOptions(files,
             Object.assign({ baseOptions: { modelAssetPath: MODELS + model }, runningMode: imageMode ? 'IMAGE' : 'VIDEO' }, extra)))
             .catch((e) => { task = null; throw e; });
+        }
+        // 部品の読み込みは初回に数秒〜十数秒かかる。その間は画面に「このままお待ちください」を出す
+        if (!ready) {
+          waiting(true);
+          try { await task; } finally { waiting(false); }
+          ready = true;
         }
         const t = await task;
         const r = imageMode ? t.detect(image) : t.detectForVideo(image, performance.now());
@@ -342,8 +387,9 @@
     return d;
   }
   // 画面の真ん中に、本当の水平を示す線を引く（水平なら緑、少し傾けば黄、大きく傾けば赤）
-  function drawHorizon(W, H) {
-    const d = horizonAngle(), t = phoneTilt();
+  // dIn・tIn を渡すと、その値で描く（記録した時の傾きで描き直すため）
+  function drawHorizon(W, H, dIn, tIn) {
+    const d = dIn === undefined ? horizonAngle() : dIn, t = tIn === undefined ? phoneTilt() : tIn;
     if (d === null || t === null) return;
     const r = d * Math.PI / 180, L = Math.hypot(W, H);
     const c = { x: W / 2, y: H / 2 }, ux = Math.cos(r) * L, uy = Math.sin(r) * L;
@@ -351,8 +397,8 @@
       t <= 1 ? 'rgba(125,255,154,0.9)' : t <= 2 ? 'rgba(255,213,74,0.9)' : 'rgba(255,107,107,0.9)', 3);
   }
   // マス目（短い辺を8等分）。スマホの傾きが分かる時は、縦の線が本当の真下を向くように回す
-  function drawGrid(W, H) {
-    const d = horizonAngle(), step = Math.min(W, H) / 8, L = Math.hypot(W, H), n = Math.ceil(L / step);
+  function drawGrid(W, H, dIn) {
+    const d = dIn === undefined ? horizonAngle() : dIn, step = Math.min(W, H) / 8, L = Math.hypot(W, H), n = Math.ceil(L / step);
     ctx.save();
     ctx.translate(W / 2, H / 2);
     ctx.rotate((d === null ? 0 : d) * Math.PI / 180);
@@ -442,17 +488,25 @@
   function lowSide(t, view) { return (t > 0) === (view === 'back') ? '右' : '左'; }
 
   // ---- カメラ ----
+  function openStream() {
+    return navigator.mediaDevices.getUserMedia({
+      // スマホでは背面カメラ（お客様を撮る側）を優先する
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false
+    });
+  }
   async function startCamera() {
     startBtn.disabled = true; // 許可を待つ間の二度押しを防ぐ
+    if (editing) cancelEdit();
     await askMotion();
+    waiting(true);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        // スマホでは背面カメラ（お客様を撮る側）を優先する
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false
-      });
-      video.srcObject = stream;
+      video.srcObject = await openStream();
       await video.play();
       setSource('camera');
+      shownRecord = null;
+      lastVT = -1;
+      lastVTAt = performance.now();
+      updateGhost();
       running = true;
       frozen = false;
       frames = [];
@@ -464,11 +518,45 @@
     } catch (e) {
       startBtn.disabled = false;
       statusEl.textContent = 'カメラを開けませんでした（' + e.message + '）。ブラウザのカメラ許可を確認してください。';
+    } finally {
+      waiting(false);
     }
   }
 
+  // 画面ロックや別のアプリへの切り替えで、iPhone がカメラを止めることがある。戻った時につなぎ直す
+  let reviving = false, lastVT = -1, lastVTAt = 0;
+  async function reviveCamera(force) {
+    if (!running || source !== 'camera' || reviving || document.hidden) return;
+    const s = video.srcObject, tr = s && s.getVideoTracks()[0];
+    let dead = force === true || !tr || tr.readyState === 'ended';
+    if (!dead && video.paused) { try { await video.play(); } catch (e) { dead = true; } }
+    if (!dead) return;
+    reviving = true;
+    waiting(true);
+    try {
+      if (s) s.getTracks().forEach(t => t.stop());
+      video.srcObject = await openStream();
+      await video.play();
+      frames = [];
+      lastVTAt = performance.now();
+    } catch (e) {
+      stopCamera();
+      shootBtn.disabled = true;
+      statusEl.textContent = 'カメラが止まりました。「①カメラ開始」を押してください。';
+      showTools();
+    } finally {
+      reviving = false;
+      waiting(false);
+    }
+  }
+  document.addEventListener('visibilitychange', () => reviveCamera());
+  window.addEventListener('pageshow', () => reviveCamera());
+
   async function loop() {
     if (!running) return;
+    // 映像が3秒以上進まない＝カメラが止まっている。つなぎ直す
+    if (video.currentTime !== lastVT) { lastVT = video.currentTime; lastVTAt = performance.now(); }
+    else if (!document.hidden && !reviving && performance.now() - lastVTAt > 3000) { lastVTAt = performance.now(); reviveCamera(true); }
     if (!frozen && !busy && video.readyState >= 2) {
       busy = true;
       try { await (VIEWS[currentView].face ? getFaceMesh() : pose).send({ image: video }); } catch (e) { statusEl.textContent = '読み取りの部品を読み込めませんでした。通信を確認してください（' + e.message + '）。'; }
@@ -527,14 +615,16 @@
   }
   async function analyzePhoto() {
     if (!photoCanvas) return;
+    if (editing) cancelEdit();
     frozen = false;
     frames = [];
     latest = null;
     shownRecord = null;
     shootBtn.disabled = true;
     resumeBtn.disabled = true;
+    showTools();
     statusEl.textContent = '写真を読み取っています…（初めての時は部品の読み込みに少し時間がかかります）';
-    compareEl.innerHTML = 'お名前を入れて記録すると、前回の記録と比べられます。';
+    followCompare();
     try {
       await (VIEWS[currentView].face ? faceImg : poseImg).send({ image: photoCanvas });
     } catch (e) {
@@ -575,13 +665,14 @@
       view.parentElement.style.aspectRatio = vw + ' / ' + vh;
     }
     const W = view.width, H = view.height;
-    ctx.clearRect(0, 0, W, H);
-    ctx.drawImage(res.image, 0, 0, W, H);
-    drawGrid(W, H); // マス目と水平線は体の線の下に敷く。お客様が映る前から構えを合わせられる
-    drawHorizon(W, H);
+    // 線を引く前の一枚を取っておく（記録した後に点を手で直す時の元になる）
+    if (cleanCanvas.width !== W || cleanCanvas.height !== H) { cleanCanvas.width = W; cleanCanvas.height = H; }
+    cleanCtx.drawImage(res.image, 0, 0, W, H);
+    const hz = { d: horizonAngle(), t: phoneTilt() };
+    const live = { ghost: source === 'camera', d: hz.d, t: hz.t };
     // 向きを切り替えた直後に、前の読み取り結果が遅れて届くことがある
     const isFaceResult = 'multiFaceLandmarks' in res || !('poseLandmarks' in res) && VIEWS[currentView].face;
-    if (isFaceResult !== !!VIEWS[currentView].face) return;
+    if (isFaceResult !== !!VIEWS[currentView].face) { paint(res.image, null, null, live); return; }
     const raw = isFaceResult ? res.multiFaceLandmarks && res.multiFaceLandmarks[0] : res.poseLandmarks;
     if (raw) {
       const now = performance.now();
@@ -596,12 +687,11 @@
         : movement(steadyIds(), W, H, torsoOf(lm, W, H)) > 0.07;
       latest.phoneTilt = phoneTilt();
       if (source === 'photo') latest.fromPhoto = true;
-      if (isFaceResult) drawFace(lm, W, H, latest);
-      else if (VIEWS[currentView].motion) drawMotion(lm, W, H, latest);
-      else drawOverlay(lm, W, H, latest);
-      drawMarks(latest, W, H);
+      lastRead = { lm: lm, world: world, hz: hz };
+      paint(res.image, lm, latest, live);
       showResult(latest, makeComments(latest), null);
     } else {
+      paint(res.image, null, null, live);
       frames = [];
       latest = null;
       metricsEl.textContent = isFaceResult ? '顔が映っていません。' : 'お客様が映っていません。';
@@ -879,6 +969,7 @@
     if (m.wrongSide) c.push('※ ' + m.wrongSide);
     if (m.unclear) c.push('※ 体の一部が画面の外か、隠れて見えにくくなっています。その部分の数値は不確かです。');
     if (m.moving) c.push('※ 動いている最中のようです。止まってから撮ってください。');
+    if (m.edited) c.push('※ 点の位置を手で直した記録です。');
     if (m.fromPhoto && tiltMatters(m.view)) {
       c.push('※ 写真から読み取ったため、撮った時のスマホの水平は確かめられていません。角度はその分ずれることがあります。');
     }
@@ -998,6 +1089,206 @@
     if (m.wrongSide) drawLabel('向きが逆です', { x: 16, y: H - 64 }, '#ff6b6b');
   }
 
+  // 一枚を描く。o.ghost＝前回の写真を重ねる、o.d・o.t＝スマホの傾き、o.handles＝手直し用のつまみ
+  function paint(img, lm, m, o) {
+    const W = view.width, H = view.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(img, 0, 0, W, H);
+    if (o.ghost) drawGhost(W, H);
+    drawGrid(W, H, o.d); // マス目と水平線は体の線の下に敷く。お客様が映る前から構えを合わせられる
+    drawHorizon(W, H, o.d, o.t);
+    if (!lm || !m) return;
+    const v = VIEWS[m.view];
+    if (v.face) drawFace(lm, W, H, m);
+    else if (v.motion) drawMotion(lm, W, H, m);
+    else drawOverlay(lm, W, H, m);
+    drawMarks(m, W, H);
+    if (o.handles) drawHandles(lm, W, H, editIds(m.view));
+  }
+
+  // ---- 前回の写真を重ねる（立ち位置と向きをそろえるため） ----
+  const ghostBtn = document.getElementById('ghostBtn');
+  const GHOST = [{ a: 0.3, t: 'うすく' }, { a: 0.55, t: 'こく' }, { a: 0, t: 'なし' }];
+  let ghostImg = null, ghostLevel = 0, ghostTurn = 0;
+  function loadImage(src) {
+    return new Promise((ok, ng) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ng; i.src = src; });
+  }
+  function currentGroup() { return groupOf({ view: currentView, sit: sitting && !VIEWS[currentView].face }); }
+  async function updateGhost() {
+    const turn = ++ghostTurn, name = nameEl.value.trim();
+    let img = null;
+    if (name) {
+      const r = (await getList(name)).filter(x => groupOf(x.m) === currentGroup()).pop();
+      if (r) { try { img = await loadImage(r.ghost || r.thumb); } catch (e) { img = null; } }
+    }
+    if (turn !== ghostTurn) return; // 後から呼ばれた方を優先
+    ghostImg = img;
+    showTools();
+  }
+  function drawGhost(W, H) {
+    const g = GHOST[ghostLevel];
+    if (!ghostImg || !g.a) return;
+    // 縦横の比が違う写真（縦持ちと横持ちなど）は重ねてもそろわないため出さない
+    if (Math.abs(ghostImg.width / ghostImg.height - W / H) > 0.05 * (W / H)) return;
+    ctx.globalAlpha = g.a;
+    ctx.drawImage(ghostImg, 0, 0, W, H);
+    ctx.globalAlpha = 1;
+  }
+  ghostBtn.addEventListener('click', () => { ghostLevel = (ghostLevel + 1) % GHOST.length; showTools(); });
+
+  // ---- 点を手で直す ----
+  // 向き・検査ごとに、数値に使う点だけをつまめるようにする。顔とねじり（奥行きの推定）は直せない
+  function editIds(viewId) {
+    const v = VIEWS[viewId];
+    if (!v || v.face) return [];
+    if (!v.motion) return v.side ? v.ids : [7, 8, 11, 12, 23, 24];
+    const id = v.motion;
+    if (/rot/i.test(id)) return [];
+    if (id === 'neckFlex' || id === 'neckExt') return v.dir === 1 ? [8, 5, 12, 24] : [7, 2, 11, 23];
+    if (id === 'neckBendR' || id === 'neckBendL') return [7, 8, 11, 12];
+    if (id === 'banzaiSide') return v.arm.slice(0, 3).concat(v.arm[4]);
+    if (id === 'flex' || id === 'ext') return [v.arm[0], v.arm[3], v.arm[4], v.arm[4] === 24 ? 28 : 27];
+    if (id === 'bendR' || id === 'bendL') return [11, 12, 23, 24];
+    if (id === 'kettai') return [11, 12, 15, 16, 23, 24];
+    if (id === 'keppatsu') return [7, 8, 11, 12, 13, 14, 15, 16, 23, 24];
+    return [11, 12, 13, 14, 15, 16, 23, 24];
+  }
+  // 画面に映る大きさに対する、絵の大きさの倍率（指でつまむ範囲を画面の大きさで決めるため）
+  function pxScale() { const r = view.getBoundingClientRect(); return r.width ? view.width / r.width : 1; }
+  function drawHandles(lm, W, H, ids) {
+    const k = pxScale();
+    ids.forEach((i) => {
+      const q = { x: lm[i].x * W, y: lm[i].y * H };
+      ctx.lineWidth = 3 * k;
+      ctx.strokeStyle = '#ffd54a';
+      ctx.fillStyle = 'rgba(255,213,74,0.25)';
+      ctx.beginPath(); ctx.arc(q.x, q.y, 14 * k, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    });
+  }
+  // 記録した時の向き・座位で数値を出し直す
+  function recompute(lm, world, base, W, H) {
+    const cv = currentView, si = sitting;
+    currentView = base.view; sitting = !!base.sit;
+    try {
+      const m = VIEWS[base.view].motion ? computeMotion(lm, world, W, H) : computeMetrics(lm, W, H);
+      m.moving = base.moving; m.phoneTilt = base.phoneTilt;
+      if (base.fromPhoto) m.fromPhoto = true;
+      m.edited = true;
+      return m;
+    } finally { currentView = cv; sitting = si; }
+  }
+  const editBtn = document.getElementById('editBtn');
+  const editDone = document.getElementById('editDone'), editCancel = document.getElementById('editCancel');
+  async function startEdit() {
+    if (!shot || !shownRecord || shownRecord.date !== shot.date) return;
+    const W = shot.img.width, H = shot.img.height;
+    if (view.width !== W || view.height !== H) {
+      view.width = W; view.height = H;
+      view.parentElement.style.aspectRatio = W + ' / ' + H;
+    }
+    editing = {
+      lm: shot.lm.map(p => Object.assign({}, p)), m: shownRecord.m, moved: false,
+      list: await getList(shot.name), drag: null
+    };
+    view.classList.add('editing');
+    showTools();
+    editPaint(false);
+    statusEl.textContent = '黄色の丸を指で動かすと、点の位置を直せます。終わったら「直し終える」を押してください。';
+  }
+  function editPaint(recalc) {
+    const W = view.width, H = view.height;
+    if (recalc) editing.m = recompute(editing.lm, shot.world, shownRecord.m, W, H);
+    paint(shot.img, editing.lm, editing.m, { ghost: false, d: shot.hz.d, t: shot.hz.t, handles: true });
+    showResult(editing.m, makeComments(editing.m, editing.list, new Date(shot.date)), null);
+  }
+  function toCanvas(e) {
+    const r = view.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * view.width / r.width, y: (e.clientY - r.top) * view.height / r.height };
+  }
+  view.addEventListener('pointerdown', (e) => {
+    if (!editing) return;
+    const q = toCanvas(e), W = view.width, H = view.height, reach = 32 * pxScale();
+    let best = null, bestD = reach;
+    editIds(editing.m.view).forEach((i) => {
+      const d = Math.hypot(editing.lm[i].x * W - q.x, editing.lm[i].y * H - q.y);
+      if (d < bestD) { best = i; bestD = d; }
+    });
+    if (best === null) return;
+    editing.drag = best;
+    try { view.setPointerCapture(e.pointerId); } catch (err) { /* 指が画面の外へ出ても続けるためのもの。使えなくても動かせる */ }
+    e.preventDefault();
+  });
+  view.addEventListener('pointermove', (e) => {
+    if (!editing || editing.drag === null) return;
+    const q = toCanvas(e), p = editing.lm[editing.drag];
+    p.x = Math.min(1, Math.max(0, q.x / view.width));
+    p.y = Math.min(1, Math.max(0, q.y / view.height));
+    p.visibility = 1; // 手で置いた点は「見えている」とみなす
+    editing.moved = true;
+    editPaint(true);
+    e.preventDefault();
+  });
+  const endDrag = () => { if (editing) editing.drag = null; };
+  view.addEventListener('pointerup', endDrag);
+  view.addEventListener('pointercancel', endDrag);
+
+  // 直した点で記録を書き換える（写真・数値・コメントとも）
+  async function finishEdit() {
+    if (!editing) return;
+    if (!editing.moved) { cancelEdit(); return; }
+    const m = editing.m;
+    paint(shot.img, editing.lm, m, { ghost: false, d: shot.hz.d, t: shot.hz.t });
+    const thumb = thumbnail();
+    let list, rec;
+    try {
+      list = await getList(shot.name);
+      rec = list.find(r => r.date === shot.date);
+      if (!rec) throw new Error('記録が見つかりません');
+      rec.m = m;
+      rec.comments = makeComments(m, list, new Date(rec.date));
+      rec.thumb = thumb;
+      await putList(shot.name, list);
+    } catch (e) {
+      alert('直した内容を保存できませんでした（' + e.message + '）。');
+      return;
+    }
+    shot.lm = editing.lm;
+    editing = null;
+    view.classList.remove('editing');
+    shownRecord = rec;
+    showResult(m, rec.comments, null);
+    renderCompare(list, rec);
+    renderHistory();
+    showTools();
+    statusEl.textContent = '点を直して、記録を書き換えました。';
+  }
+  // 直すのをやめる。repaint＝元の線で描き直す（別の画面へ移る時は描き直さない）
+  function cancelEdit(repaint) {
+    if (!editing) return;
+    editing = null;
+    view.classList.remove('editing');
+    if (repaint !== false && shot && shownRecord) {
+      paint(shot.img, shot.lm, shownRecord.m, { ghost: false, d: shot.hz.d, t: shot.hz.t });
+      showResult(null, null, shownRecord);
+      statusEl.textContent = '点の手直しをやめました。';
+    }
+    showTools();
+  }
+  editBtn.addEventListener('click', startEdit);
+  editDone.addEventListener('click', finishEdit);
+  editCancel.addEventListener('click', () => cancelEdit());
+
+  // 撮影の下のボタン（重ね・手直し）と、お客様に渡す画像のボタンの出し入れ
+  function showTools() {
+    const canEdit = !!(frozen && shot && shownRecord && shownRecord.date === shot.date && editIds(shownRecord.m.view).length);
+    ghostBtn.hidden = !(source === 'camera' && running && !frozen && ghostImg);
+    ghostBtn.textContent = '前回を重ねる：' + GHOST[ghostLevel].t;
+    editBtn.hidden = !canEdit || !!editing;
+    editDone.hidden = editCancel.hidden = !editing;
+    shareBtn.hidden = !shownRecord || !!editing;
+    if (shareBtn.hidden) closeShare();
+  }
+
   function drawLine(a, b, color, width) {
     ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round';
     ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
@@ -1079,12 +1370,16 @@
     frozen = true;
     shootBtn.disabled = true;
     resumeBtn.disabled = false;
+    // 重ねていた前回の写真を外して描き直してから、記録の写真にする
+    const read = lastRead, img = copyCanvas(cleanCanvas);
+    paint(img, read.lm, m, { ghost: false, d: read.hz.d, t: read.hz.t });
     const thumb = thumbnail();
+    const ghost = smallJpeg(img, 480, 0.6); // 次回に重ねるための、線のない小さな写真
 
     let list, record;
     try {
       list = await getList(name);
-      record = { date: when.toISOString(), m: m, comments: makeComments(m, list, when), thumb: thumb };
+      record = { date: when.toISOString(), saved: new Date().toISOString(), m: m, comments: makeComments(m, list, when), thumb: thumb, ghost: ghost };
       list.push(record);
       // 古い写真を後から足すこともあるため、日時の順に並べ直す
       list.sort((a, b) => a.date.localeCompare(b.date));
@@ -1100,14 +1395,30 @@
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
     shownRecord = record;
+    shot = { name: name, date: record.date, img: img, lm: read.lm, world: read.world, hz: read.hz };
     showResult(m, record.comments, null);
     renderCompare(list, record);
+    showTools();
     await renderHistory();
     renderNames();
-    statusEl.textContent = '記録しました。上の向きを選ぶと、続けて次の向きを撮れます。';
+    checkBackup();
+    statusEl.textContent = '記録しました。点がずれていれば「点を直す」で直せます。上の向きを選ぶと、続けて次の向きを撮れます。';
+  }
+  function copyCanvas(src) {
+    const c = document.createElement('canvas');
+    c.width = src.width; c.height = src.height;
+    c.getContext('2d').drawImage(src, 0, 0);
+    return c;
+  }
+  function smallJpeg(src, size, q) {
+    const k = Math.min(1, size / Math.max(src.width, src.height)), c = document.createElement('canvas');
+    c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
+    c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', q);
   }
 
   function resume() {
+    if (editing) cancelEdit(false);
     if (source === 'photo') { analyzePhoto(); return; }
     frozen = false;
     frames = [];
@@ -1115,7 +1426,19 @@
     shootBtn.disabled = false;
     resumeBtn.disabled = true;
     statusEl.textContent = guideText();
-    compareEl.innerHTML = 'お名前を入れて撮影すると、前回の記録と比べられます。';
+    showTools();
+    updateGhost();
+    followCompare(); // 比較は消さず、選んだ向きの記録があればそれに替える
+  }
+  // 今選んでいる向きの、このお客様の一番新しい記録で比較を出す。なければ今の比較をそのまま残す
+  let followTurn = 0;
+  async function followCompare() {
+    const turn = ++followTurn, name = nameEl.value.trim();
+    if (!name) return;
+    const list = await getList(name);
+    if (turn !== followTurn) return;
+    const hit = list.filter(r => groupOf(r.m) === currentGroup()).pop();
+    if (hit) renderCompare(list, hit);
   }
 
   function fmtDate(iso) {
@@ -1189,13 +1512,16 @@
       img.alt = '記録の写真';
       if (shownRecord && shownRecord.date === r.date) img.classList.add('sel');
       img.addEventListener('click', () => {
+        if (editing) cancelEdit(false);
         shownRecord = r;
+        closeShare();
         frozen = true; // 選んだ記録が、映像の解析で上書きされないようにする
         shootBtn.disabled = true;
         resumeBtn.disabled = !(running || photoCanvas);
         showResult(null, null, r);
         renderCompare(list, r);
         renderHistory();
+        showTools();
       });
       fig.appendChild(img);
       const cap = document.createElement('figcaption');
@@ -1230,7 +1556,11 @@
       const stamp = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
       const name = '姿勢分析の控え_' + stamp + '.json';
       const out = new File([JSON.stringify({ app: 'posture-analysis', version: 1, clients: data })], name, { type: 'application/json' });
-      const done = () => { backupEl.textContent = count + '件の控えを書き出しました。保存先を確かめてください。'; };
+      const done = () => {
+        backupEl.textContent = count + '件の控えを書き出しました。保存先を確かめてください。';
+        localStorage.setItem(LAST_EXPORT, new Date().toISOString());
+        checkBackup();
+      };
       // iPhone は共有の画面から「ファイルに保存」を選ぶ。使えない端末はダウンロード
       if (navigator.canShare && navigator.canShare({ files: [out] })) {
         try { await navigator.share({ files: [out] }); done(); return; }
@@ -1284,6 +1614,178 @@
     importFile.value = '';
   });
 
+  // ---- 控えの催促 ----
+  // 最後の書き出しから30日過ぎ（一度も書き出していなければ、まだ控えにない一番古い記録から30日）、
+  // かつ控えにない記録がある時だけ、画面の上に知らせを出す。「あとで」で7日間は出さない
+  const LAST_EXPORT = 'posture-last-export', SNOOZE = 'posture-backup-snooze', DAY = 86400000;
+  const backupNote = document.getElementById('backupNote'), backupText = document.getElementById('backupText');
+  async function checkBackup() {
+    try {
+      const last = localStorage.getItem(LAST_EXPORT) || '';
+      const snooze = Number(localStorage.getItem(SNOOZE) || 0);
+      const lists = await request(clients(await openDb(), 'readonly').getAll());
+      const fresh = [].concat(...lists).map(r => r.saved || r.date).filter(t => t > last).sort();
+      const base = last || fresh[0];
+      const show = fresh.length > 0 && Date.now() - new Date(base).getTime() >= 30 * DAY && Date.now() > snooze;
+      backupNote.hidden = !show;
+      if (show) {
+        backupText.textContent = (last ? '最後に控えを書き出してから30日以上たちました' : '記録を始めてから30日以上、控えを書き出していません') +
+          '（まだ控えにない記録が' + fresh.length + '件）。記録はこの端末の中だけにあり、ホーム画面のアイコンを消したり機種を替えたりすると消えます。';
+      }
+    } catch (e) { backupNote.hidden = true; }
+  }
+  document.getElementById('backupNow').addEventListener('click', exportBackup);
+  document.getElementById('backupLater').addEventListener('click', () => {
+    localStorage.setItem(SNOOZE, String(Date.now() + 7 * DAY));
+    backupNote.hidden = true;
+  });
+
+  // ---- お客様に渡す画像 ----
+  const shareBtn = document.getElementById('shareBtn'), sharePreview = document.getElementById('sharePreview');
+  const shareImg = document.getElementById('shareImg'), clinicEl = document.getElementById('clinicName');
+  const CLINIC_KEY = 'posture-clinic-name';
+  let shareFile = null;
+  clinicEl.value = localStorage.getItem(CLINIC_KEY) || '';
+  clinicEl.addEventListener('change', () => localStorage.setItem(CLINIC_KEY, clinicEl.value.trim()));
+  function closeShare() {
+    sharePreview.hidden = true;
+    if (shareImg.src.startsWith('blob:')) URL.revokeObjectURL(shareImg.src);
+    shareImg.removeAttribute('src');
+    shareFile = null;
+  }
+  // 日本語を、決めた幅で折り返す（一文字ずつ測る）
+  function wrapText(g, text, width) {
+    const lines = [];
+    let line = '';
+    for (const ch of text) {
+      if (g.measureText(line + ch).width > width && line) { lines.push(line); line = ch; } else line += ch;
+    }
+    if (line) lines.push(line);
+    return lines;
+  }
+  function dayText(iso) { return fmtDate(iso).split(' ')[0]; }
+  // お客様向けに、撮り方の注意（※）と施術者への指示は外す
+  const forClient = (t) => !/^※|撮|もらって/.test(t);
+  async function makeShareImage(rec) {
+    const name = nameEl.value.trim();
+    const list = await getList(name);
+    const prev = previousOf(list, rec);
+    const S = 1080, P = 56, FONT = '"Hiragino Sans","Hiragino Kaku Gothic ProN","Yu Gothic UI",Meiryo,sans-serif';
+    const c = document.createElement('canvas');
+    c.width = S; c.height = 6000;
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, S, c.height);
+    // 上の帯：院名
+    g.fillStyle = '#2f4f4f'; g.fillRect(0, 0, S, 130);
+    g.fillStyle = '#fff'; g.font = 'bold 46px ' + FONT; g.textBaseline = 'middle';
+    g.fillText(clinicEl.value.trim() || '姿勢の記録', P, 65, S - P * 2);
+    g.textBaseline = 'alphabetic';
+    let y = 210;
+    const honor = /(様|さま|さん|殿)$/.test(name) ? name : name + ' 様';
+    g.fillStyle = '#222'; g.font = 'bold 44px ' + FONT;
+    g.fillText(honor + '　姿勢の記録', P, y, S - P * 2);
+    y += 58;
+    g.fillStyle = '#555'; g.font = '32px ' + FONT;
+    g.fillText(viewLabel(rec.m) + '　' + dayText(rec.date), P, y);
+    y += 36;
+    // 写真：前回があれば左右に並べる
+    const pics = prev ? [[prev, '前回 ' + dayText(prev.date)], [rec, '今回 ' + dayText(rec.date)]] : [[rec, '']];
+    const gap = 24, w = prev ? (S - P * 2 - gap) / 2 : S - P * 2;
+    let rowH = 0;
+    for (let k = 0; k < pics.length; k++) {
+      const img = await loadImage(pics[k][0].thumb);
+      const h = Math.min(prev ? 900 : 1100, img.height * w / img.width), ww = img.width * h / img.height;
+      const x = P + k * (w + gap) + (w - ww) / 2;
+      if (pics[k][1]) { g.fillStyle = '#333'; g.font = 'bold 30px ' + FONT; g.fillText(pics[k][1], P + k * (w + gap), y + 34); }
+      g.drawImage(img, x, y + (pics[k][1] ? 52 : 12), ww, h);
+      rowH = Math.max(rowH, h + (pics[k][1] ? 52 : 12));
+    }
+    y += rowH + 60;
+    // 数値の表
+    const now = rowsOf(rec.m), old = prev ? rowsOf(prev.m) : null;
+    const fmt = (r, v) => v.toFixed(r[2]) + r[3];
+    g.font = '30px ' + FONT;
+    if (old) {
+      g.fillStyle = '#666'; g.font = 'bold 26px ' + FONT;
+      g.textAlign = 'right'; g.fillText('前回', S - P - 300, y); g.fillText('今回', S - P - 120, y); g.textAlign = 'left';
+      y += 20;
+    }
+    now.forEach((r, i) => {
+      g.strokeStyle = '#ddd'; g.lineWidth = 2;
+      g.beginPath(); g.moveTo(P, y); g.lineTo(S - P, y); g.stroke();
+      g.fillStyle = '#222'; g.font = '30px ' + FONT;
+      const lines = wrapText(g, r[0], old ? 500 : 700);
+      lines.forEach((t, j) => g.fillText(t, P, y + 44 + j * 40));
+      g.textAlign = 'right'; g.font = 'bold 32px ' + FONT;
+      if (old) {
+        g.fillStyle = '#777'; g.fillText(fmt(r, old[i][1]), S - P - 300, y + 44);
+        const d = r[1] - old[i][1];
+        g.fillStyle = '#222'; g.fillText(fmt(r, r[1]), S - P - 120, y + 44);
+        g.fillStyle = '#2f6f6f'; g.font = '26px ' + FONT;
+        g.fillText('(' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + ')', S - P, y + 44);
+      } else {
+        g.fillStyle = '#222'; g.fillText(fmt(r, r[1]), S - P, y + 44);
+      }
+      g.textAlign = 'left';
+      y += Math.max(64, 24 + lines.length * 40);
+    });
+    g.strokeStyle = '#ddd'; g.beginPath(); g.moveTo(P, y); g.lineTo(S - P, y); g.stroke();
+    y += 60;
+    // ひとこと（お客様向けのものだけ）
+    const words = rec.comments.filter(forClient);
+    if (words.length) {
+      g.fillStyle = '#2f4f4f'; g.font = 'bold 34px ' + FONT;
+      g.fillText('ひとこと', P, y);
+      y += 20;
+      g.font = '30px ' + FONT; g.fillStyle = '#222';
+      words.forEach((t) => {
+        wrapText(g, '・' + t, S - P * 2).forEach((line) => { y += 46; g.fillText(line, P, y); });
+        y += 10;
+      });
+      y += 40;
+    }
+    g.fillStyle = '#777'; g.font = '24px ' + FONT;
+    wrapText(g, '※ 写真から読み取った姿勢の目安です。医療上の診断ではありません。', S - P * 2).forEach((line) => { y += 36; g.fillText(line, P, y); });
+    y += P;
+    const out = document.createElement('canvas');
+    out.width = S; out.height = Math.round(y);
+    out.getContext('2d').drawImage(c, 0, 0);
+    return new Promise(ok => out.toBlob(ok, 'image/jpeg', 0.9));
+  }
+  shareBtn.addEventListener('click', async () => {
+    if (!shownRecord) return;
+    if (!nameEl.value.trim()) { alert('お名前を入れてください。'); return; }
+    shareBtn.disabled = true;
+    try {
+      const blob = await makeShareImage(shownRecord);
+      closeShare();
+      const d = new Date(shownRecord.date);
+      const stamp = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+      shareFile = new File([blob], '姿勢の記録_' + stamp + '.jpg', { type: 'image/jpeg' });
+      shareImg.src = URL.createObjectURL(blob);
+      sharePreview.hidden = false;
+      sharePreview.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } catch (e) {
+      alert('画像を作れませんでした（' + e.message + '）。');
+    } finally {
+      shareBtn.disabled = false;
+    }
+  });
+  // 送る画面は、ボタンを押したその場で開く（間に待ちが入ると iPhone が開かせてくれない）
+  document.getElementById('shareSend').addEventListener('click', () => {
+    if (!shareFile) return;
+    if (navigator.canShare && navigator.canShare({ files: [shareFile] })) {
+      navigator.share({ files: [shareFile] }).catch(() => {});
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(shareFile);
+    a.download = shareFile.name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  });
+  document.getElementById('shareClose').addEventListener('click', closeShare);
+
   // 保存済みのお名前を入力欄の候補にする
   async function renderNames() {
     const db = await openDb();
@@ -1322,10 +1824,7 @@
       b.append(n, s);
       b.addEventListener('click', () => {
         nameEl.value = c.name;
-        shownRecord = null;
-        renderHistory();
-        showLatestCompare();
-        drawClients();
+        nameChanged();
       });
       clientRows.appendChild(b);
     });
@@ -1394,7 +1893,17 @@
   startBtn.addEventListener('click', startCamera);
   shootBtn.addEventListener('click', shoot);
   resumeBtn.addEventListener('click', resume);
-  nameEl.addEventListener('change', () => { shownRecord = null; renderHistory(); showLatestCompare(); drawClients(); });
+  // お客様を替えた時。手直し中ならやめ、表示中の記録・重ねる写真もそのお客様のものに替える
+  function nameChanged() {
+    if (editing) cancelEdit(false);
+    shownRecord = null;
+    renderHistory();
+    showLatestCompare();
+    drawClients();
+    updateGhost();
+    showTools();
+  }
+  nameEl.addEventListener('change', nameChanged);
   clearBtn.addEventListener('click', async () => {
     const name = nameEl.value.trim();
     if (!name) { alert('お名前を入れてください。'); return; }
@@ -1403,11 +1912,13 @@
     compareEl.innerHTML = '記録を消しました。';
     renderHistory();
     renderNames(); // 一覧と入力候補からも外す
+    checkBackup();
   });
   // iPhone の Safari のタブで開いているときだけ、ホーム画面のアイコンから開くよう案内する
   if (navigator.standalone === false) $id('safariNote').hidden = false;
   renderHistory();
   renderNames();
+  checkBackup();
 })();
 </script>
 </body>
