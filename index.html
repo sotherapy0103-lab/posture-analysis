@@ -1439,7 +1439,8 @@
     const s = sweep;
     clearInterval(s.timer);
     sweep = null;
-    shootBtn.disabled = false;
+    // 測る途中で過去の記録を開いた時などは、撮影ボタンを押せぬままにする
+    shootBtn.disabled = frozen || !running;
     if (!ok || frozen || !running) { statusEl.textContent = guideText(); showTools(); return; }
     if (!s.best) { statusEl.textContent = '体がうまく読み取れませんでした。映し直して、もう一度測ってください。'; showTools(); return; }
     // 一番大きかった瞬間を撮影したことにして、いつもの記録の流れに渡す
@@ -1455,6 +1456,8 @@
     lastRead = s.best.read;
     cleanCtx.drawImage(s.best.img, 0, 0);
     showTools();
+    // 確かめの小窓で「記録しない」を選んだ時に、「あと0秒」の表示が残らぬようにする
+    statusEl.textContent = guideText();
     shoot();
   }
   sweepBtn.addEventListener('click', () => {
