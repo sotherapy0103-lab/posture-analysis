@@ -61,6 +61,8 @@
   .actions button:disabled{background:#d5d9d8 !important;color:#8b918f}
   .picks{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 8px;align-items:center;margin-bottom:8px;font-size:14px;color:#222}
   .picks select{font-size:16px;padding:8px;border:1px solid #bbb;border-radius:6px;width:100%;background:#fff}
+  textarea{font-size:16px;padding:8px;width:100%;box-sizing:border-box;border:1px solid #bbb;border-radius:6px;margin-top:4px;font-family:inherit;resize:vertical}
+  .memo{color:#2f4f4f}
   #view.editing{touch-action:none;cursor:grab}
   #waitNote{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.5);color:#fff;font-size:20px;font-weight:bold;text-align:center;padding:16px}
   .tools{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
@@ -166,6 +168,9 @@
     <h3>解析結果</h3>
     <div id="metrics" class="metric note">まだ撮影していません。</div>
     <div id="comments"></div>
+    <label class="note" for="memo">メモ（先生の覚え書き。お客様に渡す画像には入りません）</label>
+    <textarea id="memo" rows="2" placeholder="例: 施術前／右膝が痛む日"></textarea>
+    <p id="memoNote" class="note"></p>
     <button id="shareBtn" type="button" hidden>お客様に渡す画像を作る</button>
     <div id="sharePreview" hidden>
       <img id="shareImg" alt="お客様に渡す画像">
@@ -504,6 +509,7 @@
       await video.play();
       setSource('camera');
       shownRecord = null;
+      memoForNext();
       lastVT = -1;
       lastVTAt = performance.now();
       updateGhost();
@@ -616,6 +622,7 @@
   async function analyzePhoto() {
     if (!photoCanvas) return;
     if (editing) cancelEdit();
+    memoForNext();
     frozen = false;
     frames = [];
     latest = null;
@@ -1380,6 +1387,8 @@
     try {
       list = await getList(name);
       record = { date: when.toISOString(), saved: new Date().toISOString(), m: m, comments: makeComments(m, list, when), thumb: thumb, ghost: ghost };
+      const memo = memoEl.value.trim();
+      if (memo) record.memo = memo;
       list.push(record);
       // 古い写真を後から足すこともあるため、日時の順に並べ直す
       list.sort((a, b) => a.date.localeCompare(b.date));
@@ -1396,6 +1405,8 @@
 
     shownRecord = record;
     shot = { name: name, date: record.date, img: img, lm: read.lm, world: read.world, hz: read.hz };
+    memoNote.textContent = record.memo ? 'メモも一緒に残しました。' : '';
+    memoFromHistory = false; // 続けて撮る記録にも、同じメモを付けられるように残す
     showResult(m, record.comments, null);
     renderCompare(list, record);
     showTools();
@@ -1404,6 +1415,37 @@
     checkBackup();
     statusEl.textContent = '記録しました。点がずれていれば「点を直す」で直せます。上の向きを選ぶと、続けて次の向きを撮れます。';
   }
+  // ---- 記録ごとのメモ ----
+  // 記録を開いている時はその記録のメモ。撮る前に書いたメモは、記録した時に一緒に残す
+  // （続けて別の向きを撮る時のために、撮った後も欄の文字はそのまま残す）
+  const memoEl = document.getElementById('memo'), memoNote = document.getElementById('memoNote');
+  let memoFromHistory = false; // 欄の文字が、過去の記録を開いて出したものか
+  function showMemoOf(r) {
+    memoEl.value = (r && r.memo) || '';
+    memoNote.textContent = '';
+    memoFromHistory = !!r;
+  }
+  // 撮影に戻る時、過去の記録のメモは次の記録に持ち越さない
+  function memoForNext() { if (memoFromHistory) showMemoOf(null); }
+  memoEl.addEventListener('change', async () => {
+    const name = nameEl.value.trim(), r = shownRecord;
+    if (!r || !name) { memoNote.textContent = memoEl.value.trim() ? '記録した時に、このメモも一緒に残ります。' : ''; return; }
+    const v = memoEl.value.trim();
+    try {
+      const list = await getList(name);
+      const rec = list.find(x => x.date === r.date);
+      if (!rec) throw new Error('記録が見つかりません');
+      if (v) rec.memo = v; else delete rec.memo;
+      await putList(name, list);
+      if (v) r.memo = v; else delete r.memo;
+      memoNote.textContent = v ? 'メモを残しました（' + fmtDate(r.date) + 'の記録）。' : 'メモを消しました。';
+      renderCompare(list, rec);
+      renderHistory();
+    } catch (e) {
+      memoNote.textContent = 'メモを残せませんでした（' + e.message + '）。';
+    }
+  });
+
   function copyCanvas(src) {
     const c = document.createElement('canvas');
     c.width = src.width; c.height = src.height;
@@ -1419,6 +1461,7 @@
 
   function resume() {
     if (editing) cancelEdit(false);
+    memoForNext();
     if (source === 'photo') { analyzePhoto(); return; }
     frozen = false;
     frames = [];
@@ -1471,7 +1514,7 @@
       html += '<span>前</span><select data-pick="before">' + dates(before) + '</select>' +
         '<span>後</span><select data-pick="after">' + dates(after) + '</select></div>';
       const photo = (r, title) => '<figure><img src="' + escapeHtml(r.thumb) + '" alt="' + title + '"><figcaption>' +
-        title + '<br>' + fmtDate(r.date) + '</figcaption></figure>';
+        title + '<br>' + fmtDate(r.date) + (r.memo ? '<br><span class="memo">✎ ' + escapeHtml(r.memo) + '</span>' : '') + '</figcaption></figure>';
       const old = rowsOf(before.m);
       compareEl.innerHTML = html +
         '<div class="photos">' + photo(before, '前') + photo(after, '後') + '</div>' +
@@ -1514,6 +1557,7 @@
       img.addEventListener('click', () => {
         if (editing) cancelEdit(false);
         shownRecord = r;
+        showMemoOf(r);
         closeShare();
         frozen = true; // 選んだ記録が、映像の解析で上書きされないようにする
         shootBtn.disabled = true;
@@ -1525,7 +1569,8 @@
       });
       fig.appendChild(img);
       const cap = document.createElement('figcaption');
-      cap.textContent = viewLabel(r.m) + ' ' + fmtDate(r.date);
+      cap.textContent = viewLabel(r.m) + ' ' + fmtDate(r.date) + (r.memo ? ' ✎' : '');
+      if (r.memo) img.title = r.memo;
       fig.appendChild(cap);
       histEl.appendChild(fig);
     });
@@ -1897,6 +1942,7 @@
   function nameChanged() {
     if (editing) cancelEdit(false);
     shownRecord = null;
+    showMemoOf(null); // 別のお客様に前のメモが付かないように
     renderHistory();
     showLatestCompare();
     drawClients();
