@@ -959,6 +959,24 @@
     return d; // 0 が水平。正の値は画面の右側が下がっている
   }
 
+  // 膝の向き：股関節・膝・足首を結んだ線が、膝でどれだけ曲がっているか。
+  // 膝が外へ出ていれば＋（O脚の向き）、内へ入っていれば−（X脚の向き）
+  const LEGS = [[23, 25, 27], [24, 26, 28]];
+  function kneeBend(p, leg, hipC) {
+    const hip = p(leg[0]), knee = p(leg[1]), ankle = p(leg[2]);
+    const dev = 180 - between(hip, knee, ankle);
+    const dy = ankle.y - hip.y;
+    const lineX = dy ? hip.x + (ankle.x - hip.x) * (knee.y - hip.y) / dy : hip.x;
+    const outward = Math.sign(hip.x - hipC.x) || 1;
+    return (knee.x - lineX) * outward >= 0 ? dev : -dev;
+  }
+  // お客様から見た右脚・左脚に並べる（正面では、お客様の右は画面の左）
+  function kneesOf(p, hipC, fromBack) {
+    const list = LEGS.slice().sort((a, b) => p(a[0]).x - p(b[0]).x);
+    const right = fromBack ? list[1] : list[0], left = fromBack ? list[0] : list[1];
+    return { kneeR: kneeBend(p, right, hipC), kneeL: kneeBend(p, left, hipC) };
+  }
+
   function computeMetrics(lm, W, H) {
     const p = (i) => ({ x: lm[i].x * W, y: lm[i].y * H });
     const ls = p(LM.L_SH), rs = p(LM.R_SH), lh = p(LM.L_HIP), rh = p(LM.R_HIP);
@@ -968,10 +986,16 @@
     const looksSide = (Math.hypot(ls.x - rs.x, ls.y - rs.y) / torso) < 0.35; // 肩幅が狭い＝横向き
     const v = VIEWS[currentView];
     if (!v.side) {
-      return {
+      const m = {
         view: currentView, sit: sitting, looksSide, unclear: unclearOf(lm, [11, 12, 23, 24]),
         shoulderTilt: angleDeg(ls, rs), hipTilt: angleDeg(lh, rh)
       };
+      // 立位は膝の向き（O脚・X脚）も測る。膝から下が見えない時は測らない
+      if (!sitting) {
+        if (unclearOf(lm, [25, 26, 27, 28])) m.kneeHidden = true;
+        else Object.assign(m, kneesOf(p, hipC, currentView === 'back'));
+      }
+      return m;
     }
     // 横向きはカメラ側の耳・肩・腰だけを使う（反対側は隠れて不正確なため）
     const ear = p(v.ids[0]), sh = p(v.ids[1]), hip = p(v.ids[2]);
@@ -1034,6 +1058,14 @@
     c.push(Math.abs(d) >= 3
       ? '肩の線と骨盤の線が約' + Math.abs(d).toFixed(1) + '°食い違っています（この差はスマホの傾きに左右されません）。'
       : '肩の線と骨盤の線の向きはほぼそろっています（この差はスマホの傾きに左右されません）。');
+    if (m.kneeHidden) c.push('※ 膝から足首までが画面に入っていないため、O脚・X脚は測れませんでした。');
+    if (typeof m.kneeR === 'number') {
+      const one = (name, t) => Math.abs(t) < 3 ? null
+        : name + 'は' + (t > 0 ? 'O脚の向き（膝が外へ）' : 'X脚の向き（膝が内へ）') + 'の傾向があります（約' + Math.abs(t).toFixed(1) + '°・目安）';
+      const said = [one('右膝', m.kneeR), one('左膝', m.kneeL)].filter(Boolean);
+      c.push(said.length ? said.join('。') + '。' : '膝はほぼまっすぐです（目安）。');
+      c.push('※ O脚・X脚は、かかとをそろえ、つま先を正面に向けて立ってもらうと比べやすくなります。');
+    }
     return c;
   }
 
@@ -1054,9 +1086,15 @@
     }
     if (view === 'oldSide') return [['頭の前後ずれ（目安）', m.headFwd, 2, '']];
     const plus = '（＋はお客様の' + (view === 'back' ? '右' : '左') + 'が下）';
-    return [['肩の傾き' + plus, m.shoulderTilt, 1, '°'], ['骨盤の傾き' + plus, m.hipTilt, 1, '°'],
+    const rows = [['肩の傾き' + plus, m.shoulderTilt, 1, '°'], ['骨盤の傾き' + plus, m.hipTilt, 1, '°'],
       ['肩と骨盤の傾きの差', m.shoulderTilt - m.hipTilt, 1, '°']];
+    if (typeof m.kneeR === 'number') {
+      rows.push(['右膝の向き（＋O脚・−X脚）', m.kneeR, 1, '°'], ['左膝の向き（＋O脚・−X脚）', m.kneeL, 1, '°']);
+    }
+    return rows;
   }
+  // 比べる相手の記録から、同じ項目の値を探す（膝の項目が無い古い記録もあるため）
+  function sameRow(rows, r) { const o = rows && rows.find(x => x[0] === r[0]); return o ? o[1] : null; }
 
   // 「動きを測る」で残した、角度の移り変わりの曲線（最大の瞬間に線を引く）
   const CURVE_COLORS = ['#7ab8ff', '#ffb020', '#00e5a8', '#ff7a90'];
@@ -1138,6 +1176,21 @@
 
     drawLabel('肩 ' + tiltText(m.shoulderTilt), { x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2 - 18 }, '#00e5a8');
     drawLabel('骨盤 ' + tiltText(m.hipTilt), { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 + 30 }, '#ffb020');
+    if (typeof m.kneeR === 'number') {
+      // 脚の線と膝の向き。正面ではお客様の右膝は画面の左
+      const kneeText = (t) => Math.abs(t) < 0.5 ? '0°' : (t > 0 ? 'O ' : 'X ') + Math.abs(t).toFixed(1) + '°';
+      const legs = LEGS.slice().sort((a, b) => p(a[0]).x - p(b[0]).x);
+      const back = m.view === 'back';
+      legs.forEach((leg, k) => {
+        const [hip, knee, ankle] = leg.map(p);
+        drawLine(hip, knee, '#ff9ad5', 5);
+        drawLine(knee, ankle, '#ff9ad5', 5);
+        [knee, ankle].forEach(q => drawDot(q, '#ffffff'));
+        const isRight = back ? k === 1 : k === 0;
+        const t = isRight ? m.kneeR : m.kneeL;
+        drawLabel((isRight ? '右膝 ' : '左膝 ') + kneeText(t), { x: knee.x + (k === 0 ? -150 : 16), y: knee.y + 10 }, '#ff9ad5');
+      });
+    }
   }
 
   // 画面の左下に、スマホの傾き（水平の目印）と、向きの取り違えを出す
@@ -1645,9 +1698,11 @@
       compareEl.innerHTML = html +
         '<div class="photos">' + photo(before, '前') + photo(after, '後') + '</div>' +
         '<table><tr><th>' + escapeHtml(viewLabel(after.m)) + '</th><th>前</th><th>後</th></tr>' +
-        rowsOf(after.m).map((r, i) => {
-          const d = r[1] - old[i][1];
-          return '<tr><td>' + escapeHtml(r[0]) + '</td><td>' + old[i][1].toFixed(r[2]) + escapeHtml(r[3]) + '</td><td>' +
+        rowsOf(after.m).map((r) => {
+          const o = sameRow(old, r);
+          if (o === null) return '<tr><td>' + escapeHtml(r[0]) + '</td><td>—</td><td>' + r[1].toFixed(r[2]) + escapeHtml(r[3]) + '</td></tr>';
+          const d = r[1] - o;
+          return '<tr><td>' + escapeHtml(r[0]) + '</td><td>' + o.toFixed(r[2]) + escapeHtml(r[3]) + '</td><td>' +
             r[1].toFixed(r[2]) + escapeHtml(r[3]) + '（' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + '）</td></tr>';
         }).join('') +
         '</table><p class="note">※ 撮る距離や立ち位置が違うと数値が動くため、同じ条件で撮ると比べやすくなります。</p>';
@@ -1881,7 +1936,8 @@
       g.textAlign = 'right'; g.fillText('前回', S - P - 300, y); g.fillText('今回', S - P - 120, y); g.textAlign = 'left';
       y += 20;
     }
-    now.forEach((r, i) => {
+    now.forEach((r) => {
+      const o = sameRow(old, r);
       g.strokeStyle = '#ddd'; g.lineWidth = 2;
       g.beginPath(); g.moveTo(P, y); g.lineTo(S - P, y); g.stroke();
       g.fillStyle = '#222'; g.font = '30px ' + FONT;
@@ -1889,11 +1945,13 @@
       lines.forEach((t, j) => g.fillText(t, P, y + 44 + j * 40));
       g.textAlign = 'right'; g.font = 'bold 32px ' + FONT;
       if (old) {
-        g.fillStyle = '#777'; g.fillText(fmt(r, old[i][1]), S - P - 300, y + 44);
-        const d = r[1] - old[i][1];
+        g.fillStyle = '#777'; g.fillText(o === null ? '—' : fmt(r, o), S - P - 300, y + 44);
         g.fillStyle = '#222'; g.fillText(fmt(r, r[1]), S - P - 120, y + 44);
-        g.fillStyle = '#2f6f6f'; g.font = '26px ' + FONT;
-        g.fillText('(' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + ')', S - P, y + 44);
+        if (o !== null) {
+          const d = r[1] - o;
+          g.fillStyle = '#2f6f6f'; g.font = '26px ' + FONT;
+          g.fillText('(' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + ')', S - P, y + 44);
+        }
       } else {
         g.fillStyle = '#222'; g.fillText(fmt(r, r[1]), S - P, y + 44);
       }
