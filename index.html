@@ -195,6 +195,7 @@
 
     <h3>このお客様の記録</h3>
     <div id="hist" class="hist"></div>
+    <button id="delOneBtn" type="button" class="sub" hidden>選んだ記録を1件だけ消す</button>
     <button id="clearBtn" class="sub"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/></svg>このお客様の記録を消す</button>
 
     <h3>記録の控え（全員分）</h3>
@@ -229,6 +230,7 @@
   const commentsEl = document.getElementById('comments');
   const compareEl = document.getElementById('compare');
   const histEl = document.getElementById('hist');
+  const delOneBtn = document.getElementById('delOneBtn');
   const clearBtn = document.getElementById('clearBtn');
 
   // ---- 撮る向き ----
@@ -1431,6 +1433,8 @@
     editBtn.hidden = !canEdit || !!editing;
     editDone.hidden = editCancel.hidden = !editing;
     shareBtn.hidden = !shownRecord || !!editing;
+    delOneBtn.hidden = !shownRecord || !!editing;
+    if (shownRecord) delOneBtn.textContent = '選んだ記録（' + viewLabel(shownRecord.m) + ' ' + fmtDate(shownRecord.date) + '）を消す';
     if (shareBtn.hidden) closeShare();
   }
 
@@ -2205,6 +2209,30 @@
     showTools();
   }
   nameEl.addEventListener('change', nameChanged);
+  // 選んだ記録（撮った直後の一枚・履歴から開いた一枚）だけを消す
+  delOneBtn.addEventListener('click', async () => {
+    const name = nameEl.value.trim(), r = shownRecord;
+    if (!name || !r) return;
+    if (!confirm('この記録（' + viewLabel(r.m) + ' ' + fmtDate(r.date) + '）を1件だけ消します。元には戻せません。よろしいですか？')) return;
+    const now = await getList(name);
+    const list = now.filter(x => x.date !== r.date);
+    if (list.length === now.length) { alert('この記録が見つかりませんでした。お名前を確かめてください。'); return; }
+    if (list.length) await putList(name, list); else await deleteList(name);
+    if (editing) cancelEdit(false);
+    if (shot && shot.date === r.date) shot = null;
+    shownRecord = null;
+    showMemoOf(null);
+    closeShare();
+    metricsEl.textContent = '記録を1件消しました。';
+    commentsEl.innerHTML = '';
+    $id('curve').hidden = true;
+    await renderHistory();
+    await showLatestCompare();
+    renderNames();
+    updateGhost();
+    showTools();
+    checkBackup();
+  });
   clearBtn.addEventListener('click', async () => {
     const name = nameEl.value.trim();
     if (!name) { alert('お名前を入れてください。'); return; }
