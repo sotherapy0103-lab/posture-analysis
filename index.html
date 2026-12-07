@@ -1237,7 +1237,24 @@
     }
     if (turn !== ghostTurn) return; // 後から呼ばれた方を優先
     ghostImg = img;
+    ghostTint = img ? tinted(img) : null;
     showTools();
+  }
+  // 前回の写真を水色に染める（映像の乱れではなく、わざと重ねていると一目で分かるように）
+  let ghostTint = null;
+  function tinted(img) {
+    const c = document.createElement('canvas');
+    c.width = img.width; c.height = img.height;
+    const g = c.getContext('2d');
+    g.filter = 'grayscale(1)';
+    g.drawImage(img, 0, 0);
+    g.filter = 'none';
+    g.globalCompositeOperation = 'multiply';
+    g.fillStyle = '#4fd3ff';
+    g.fillRect(0, 0, c.width, c.height);
+    g.globalCompositeOperation = 'destination-in';
+    g.drawImage(img, 0, 0);
+    return c;
   }
   function drawGhost(W, H) {
     const g = GHOST[ghostLevel];
@@ -1245,8 +1262,16 @@
     // 縦横の比が違う写真（縦持ちと横持ちなど）は重ねてもそろわないため出さない
     if (Math.abs(ghostImg.width / ghostImg.height - W / H) > 0.05 * (W / H)) return;
     ctx.globalAlpha = g.a;
-    ctx.drawImage(ghostImg, 0, 0, W, H);
+    ctx.drawImage(ghostTint || ghostImg, 0, 0, W, H);
     ctx.globalAlpha = 1;
+    // 何が重なっているかの印（画面の右上）
+    const text = '水色＝前回の写真（立ち位置合わせ用）';
+    ctx.font = 'bold 24px "Yu Gothic UI", Meiryo, sans-serif';
+    const w = ctx.measureText(text).width;
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(W - w - 28, 10, w + 18, 38);
+    ctx.fillStyle = '#4fd3ff';
+    ctx.fillText(text, W - w - 19, 38);
   }
   ghostBtn.addEventListener('click', () => { ghostLevel = (ghostLevel + 1) % GHOST.length; showTools(); });
 
