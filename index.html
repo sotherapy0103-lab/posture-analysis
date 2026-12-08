@@ -100,6 +100,7 @@
       <button type="button" data-view="right">右側面</button>
       <button type="button" data-view="left">左側面</button>
       <button type="button" data-view="face">顔</button>
+      <button type="button" data-view="supine">仰向け<small>頭側から・試し</small></button>
     </div>
     <div id="parts" class="views" hidden>
       <button type="button" data-part="shoulder" class="sel">肩</button>
@@ -241,7 +242,8 @@
     back: { label: '後ろ' },
     right: { label: '右側面', side: true, dir: 1, ids: [8, 12, 24, 26, 28] },
     left: { label: '左側面', side: true, dir: -1, ids: [7, 11, 23, 25, 27] },
-    face: { label: '顔', face: true }
+    face: { label: '顔', face: true },
+    supine: { label: '仰向け（頭側から）', supine: true }
   };
   // 動きの検査。side の付くものは、右側・左側のどちらをカメラに向けるかを選ぶ
   const MOTIONS = {
@@ -353,6 +355,7 @@
     if (v.motion) return (sitting ? '（座位）' : '') + MOTIONS[v.motion].guide + (isNeck(v.motion) ? '腰から頭まで入るように映してください。' : '全身が入るように映してください。') +
       '「②動きを測る」なら止める必要はなく、6秒間で一番大きく動いた所と曲線を残します。';
     if (VIEWS[currentView].face) return '解析中です。顔を正面から大きく映してください。';
+    if (VIEWS[currentView].supine) return '解析中です。' + SUPINE_GUIDE;
     return sitting
       ? '解析中です。座った姿を、頭から足先まで入るように映してください。'
       : '解析中です。お客様を全身が入るように映してください。';
@@ -434,9 +437,11 @@
     ctx.restore();
   }
   // スマホの傾きが、そのまま数値に入る向き・検査
+  // 仰向け（試し版）：頭の後ろに立ち、斜め上から足の方へ見下ろして撮る
+  const SUPINE_GUIDE = 'お客様の頭の後ろに立ち、胸の高さから足の方へ見下ろして、頭が画面の下・足先が画面の上に入るように映してください。体の真ん中にカメラを合わせてください。';
   function tiltMatters(view) {
     const v = VIEWS[view];
-    return !!v && !v.face && (!v.motion || ['flex', 'ext', 'bendR', 'bendL'].includes(v.motion));
+    return !!v && !v.face && !v.supine && (!v.motion || ['flex', 'ext', 'bendR', 'bendL'].includes(v.motion));
   }
 
   // ---- 読み取りのならし ----
@@ -1015,6 +1020,18 @@
     const torso = Math.hypot(shC.x - hipC.x, shC.y - hipC.y) || 1;
     const looksSide = (Math.hypot(ls.x - rs.x, ls.y - rs.y) / torso) < 0.35; // 肩幅が狭い＝横向き
     const v = VIEWS[currentView];
+    if (v.supine) {
+      // 頭側から撮るので、画面の右＝お客様の右、画面の上＝足側。
+      // 体の軸（腰の中心→肩の中心）に直角な線を基準にするので、スマホの傾きや斜めに寝た分は差し引かれる
+      const axis = Math.atan2(shC.x - hipC.x, shC.y - hipC.y) * 180 / Math.PI;
+      const rel = (a, b) => { let d = angleDeg(a, b) + axis; if (d > 90) d -= 180; if (d < -90) d += 180; return d; };
+      return {
+        view: currentView, sit: false, looksSide, unclear: unclearOf(lm, [11, 12, 23, 24]),
+        headDown: p(0).y > hipC.y, // 頭が画面の下にあるか
+        axis: axis,
+        shoulderTilt: rel(ls, rs), hipTilt: rel(lh, rh) // ＋＝画面の右（お客様の右）が頭側＝お客様の左が足側
+      };
+    }
     if (!v.side) {
       const m = {
         view: currentView, sit: sitting, looksSide, unclear: unclearOf(lm, [11, 12, 23, 24]),
@@ -1065,6 +1082,19 @@
 
   function postureComments(m) {
     const c = [];
+    if (VIEWS[m.view].supine) {
+      if (!m.headDown) c.push('※ 頭が画面の上に写っています。頭の後ろから、足の方へ見下ろして撮ってください。');
+      else if (Math.abs(m.axis) >= 10) c.push('※ 体が画面に対して斜めに写っています（約' + Math.abs(m.axis).toFixed(0) + '°）。体の真ん中にカメラを合わせると確かになります。');
+      [['肩', m.shoulderTilt, '肩がベッドから浮いている（巻き肩）か、肩が下がっている'],
+        ['骨盤', m.hipTilt, '骨盤がベッドから浮いている（ねじれ）か、下がっている']].forEach(([part, t, why]) => {
+        if (Math.abs(t) >= 3) {
+          const side = t > 0 ? '左' : '右';
+          c.push(part + 'はお客様の' + side + 'が足側に写っています（約' + Math.abs(t).toFixed(1) + '°）。' + side + 'の' + why + '可能性があります（参考値）。');
+        } else c.push(part + 'の左右差は小さめです（参考値）。');
+      });
+      c.push('※ 仰向けは試し版です。数値は参考値で、カメラの位置や角度で変わります。先生の目で確かめてください。');
+      return c;
+    }
     if (VIEWS[m.view].side) {
       if (!m.looksSide) c.push('※ 体が真横を向いていないようです。向きを整えて撮り直してください。');
       c.push(m.headFwd >= 0.25
@@ -1115,6 +1145,9 @@
       return [['頭の前後ずれ（目安）', m.headFwd, 2, ''], ['上半身の傾き（＋が前）', m.lean, 1, '°']];
     }
     if (view === 'oldSide') return [['頭の前後ずれ（目安）', m.headFwd, 2, '']];
+    if (view === 'supine') {
+      return [['肩の左右差（＋はお客様の左が足側・参考値）', m.shoulderTilt, 1, '°'], ['骨盤の左右差（＋はお客様の左が足側・参考値）', m.hipTilt, 1, '°']];
+    }
     const plus = '（＋はお客様の' + (view === 'back' ? '右' : '左') + 'が下）';
     const rows = [['肩の傾き' + plus, m.shoulderTilt, 1, '°'], ['骨盤の傾き' + plus, m.hipTilt, 1, '°'],
       ['肩と骨盤の傾きの差', m.shoulderTilt - m.hipTilt, 1, '°']];
@@ -1189,6 +1222,20 @@
       (m.sit ? [ear, sh, hip, knee] : [ear, sh, hip, knee, ankle]).forEach(q => drawDot(q, '#ffffff'));
       drawLabel('頭 ' + m.headFwd.toFixed(2), { x: ear.x + 20, y: ear.y - 20 }, '#7ab8ff');
       drawLabel('上半身 ' + (m.lean >= 0 ? '前へ' : '後ろへ') + Math.abs(m.lean).toFixed(1) + '°', { x: sh.x + 20, y: (sh.y + hip.y) / 2 }, '#00e5a8');
+      return;
+    }
+    if (v.supine) {
+      const ls = p(LM.L_SH), rs = p(LM.R_SH), lh = p(LM.L_HIP), rh = p(LM.R_HIP);
+      const shC = { x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2 }, hipC = { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 };
+      const supText = (t) => Math.abs(t) < 0.5 ? '0°' : (t > 0 ? '左' : '右') + 'が足側 ' + Math.abs(t).toFixed(1) + '°';
+      ctx.setLineDash([12, 10]);
+      drawLine(shC, hipC, 'rgba(255,255,255,0.8)', 3);
+      ctx.setLineDash([]);
+      drawLine(ls, rs, '#00e5a8', 6);
+      drawLine(lh, rh, '#ffb020', 6);
+      [ls, rs, lh, rh].forEach(q => drawDot(q, '#ffffff'));
+      drawLabel('肩 ' + supText(m.shoulderTilt), { x: shC.x, y: shC.y + 40 }, '#00e5a8');
+      drawLabel('骨盤 ' + supText(m.hipTilt), { x: hipC.x, y: hipC.y - 22 }, '#ffb020');
       return;
     }
     const tiltText = (t) => Math.abs(t).toFixed(1) + '°' + (Math.abs(t) >= 0.5 ? ' ' + lowSide(t, m.view) + '下がり' : '');
@@ -2195,10 +2242,10 @@
     });
     $id('sides').hidden = !(mode === 'motion' && MOTIONS[motion].side);
     $id('hands').hidden = !(mode === 'motion' && MOTIONS[motion].hand);
-    $id('postures').hidden = !!VIEWS[currentView].face;
+    $id('postures').hidden = !!(VIEWS[currentView].face || VIEWS[currentView].supine);
     latest = null; // 前の向きの解析結果を記録しない
     if (running || photoCanvas) resume();
-    else statusEl.textContent = '「①カメラ開始」を押してください。' + (mode === 'motion' ? MOTIONS[motion].guide : '');
+    else statusEl.textContent = '「①カメラ開始」を押してください。' + (mode === 'motion' ? MOTIONS[motion].guide : VIEWS[currentView].supine ? SUPINE_GUIDE : '');
     showTools();
   }
   function choose(group, key, set) {
