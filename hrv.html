@@ -71,7 +71,7 @@ const SIM = new URLSearchParams(location.search).has('sim');
 let stream = null, track = null, torchOn = false, running = false;
 let samples = [];              // {t, v, ok}
 let okTime = 0, lastT = null, frames = 0, firstFrameT = null, lastRGB = [0, 0, 0];
-let lostSince = null;
+let lostSince = null, lastPF = null;
 
 function setStatus(text, cls) { statusEl.textContent = text; statusEl.className = cls || ''; }
 
@@ -194,7 +194,7 @@ function draw() {
 function dbg() {
   const fps = firstFrameT !== null && lastT > firstFrameT ? (frames - 1) / ((lastT - firstFrameT) / 1000) : 0;
   const lens = track ? track.label : (SIM ? '試験' : '');
-  $('dbg').textContent = `[確かめ用] レンズ ${lens}　コマ数/秒 ${fps.toFixed(1)}　ライト ${torchOn ? '点いた' : '点かぬ'}　赤 ${lastRGB[0].toFixed(0)} 緑 ${lastRGB[1].toFixed(0)} 青 ${lastRGB[2].toFixed(0)}`;
+  $('dbg').textContent = `[確かめ用] レンズ ${lens}　指の乗った秒 ${(okTime/1000).toFixed(1)}　コマ数/秒 ${fps.toFixed(1)}　ライト ${torchOn ? '点いた' : '点かぬ'}　赤 ${lastRGB[0].toFixed(0)} 緑 ${lastRGB[1].toFixed(0)} 青 ${lastRGB[2].toFixed(0)}`;
 }
 
 function finish() {
@@ -290,8 +290,13 @@ async function startCam() {
       let r = 0, g = 0, b = 0;
       for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
       const n = d.length / 4;
-      onSample(meta && meta.mediaTime !== undefined ? meta.mediaTime * 1000 : now, r / n, g / n, b / n);
-      draw();
+      // 映像の時刻は iPhone で進まぬことがあるため、スマホの時計で刻む。同じコマの二度届きは数えぬ
+      const pf = meta && meta.presentedFrames;
+      if (pf === undefined || pf !== lastPF) {
+        lastPF = pf;
+        onSample(performance.now(), r / n, g / n, b / n);
+        draw();
+      }
     }
     if (vid.requestVideoFrameCallback) vid.requestVideoFrameCallback(loop);
     else requestAnimationFrame(loop);
