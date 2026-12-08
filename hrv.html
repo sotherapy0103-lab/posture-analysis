@@ -16,7 +16,7 @@
   button:disabled { opacity: .45; }
   #status { font-size: 17px; font-weight: bold; min-height: 26px; margin: 8px 0; }
   .row { display: flex; gap: 10px; align-items: center; }
-  video { width: 84px; height: 63px; border-radius: 8px; background: #000; object-fit: cover; }
+  video { width: 120px; height: 90px; border-radius: 8px; background: #000; object-fit: cover; }
   #live { font-size: 34px; font-weight: bold; }
   #live small { font-size: 14px; font-weight: normal; }
   canvas.wave { width: 100%; height: 110px; background: #0f2523; border-radius: 10px; display: block; margin: 8px 0; }
@@ -37,9 +37,11 @@
     ・強く押さえすぎない（血の流れが止まります）<br>
     ・明るい所で。ライトが点かない時は、窓や照明の方へカメラを向けたまま指を当ててください<br>
     ・測る間は動かず、話さず、楽に息をしてください<br>
+    ・<b>カメラが2つ以上ある機種</b>：下の小さな画面が<b>赤一色</b>になれば、そのレンズで合っています。ならない時は、指を隣のレンズへずらすか、「使うレンズ」を替えてください<br>
     ※ 試作です。数値は目安で、医療上の診断ではありません。記録はどこにも送られず、保存もしません。
   </div>
   <button id="startBtn">測り始める</button>
+  <div id="camRow" hidden style="font-size:14px;margin:4px 0">使うレンズ：<select id="camSel" style="font-size:15px;max-width:70%"></select></div>
   <div class="row">
     <video id="vid" playsinline muted></video>
     <div><div id="live">-- <small>拍/分</small></div><div id="sub" style="font-size:13px;color:#9bb"></div></div>
@@ -191,7 +193,8 @@ function draw() {
 
 function dbg() {
   const fps = firstFrameT !== null && lastT > firstFrameT ? (frames - 1) / ((lastT - firstFrameT) / 1000) : 0;
-  $('dbg').textContent = `[確かめ用] コマ数/秒 ${fps.toFixed(1)}　ライト ${torchOn ? '点いた' : '点かぬ'}　赤 ${lastRGB[0].toFixed(0)} 緑 ${lastRGB[1].toFixed(0)} 青 ${lastRGB[2].toFixed(0)}`;
+  const lens = track ? track.label : (SIM ? '試験' : '');
+  $('dbg').textContent = `[確かめ用] レンズ ${lens}　コマ数/秒 ${fps.toFixed(1)}　ライト ${torchOn ? '点いた' : '点かぬ'}　赤 ${lastRGB[0].toFixed(0)} 緑 ${lastRGB[1].toFixed(0)} 青 ${lastRGB[2].toFixed(0)}`;
 }
 
 function finish() {
@@ -236,11 +239,41 @@ function drawTacho(ibis) {
 }
 
 // ---------- カメラ ----------
-async function startCam() {
-  stream = await navigator.mediaDevices.getUserMedia({
+// 背中側の「メインの1つ」を選ぶ（束ねたカメラ・超広角・望遠は避ける）
+function pickBack(list) {
+  const back = list.filter(d => /back|rear|environment|背面|後/i.test(d.label));
+  const pool = back.length ? back : list;
+  const plain = pool.filter(d => !/ultra|tele|dual|triple|multi|macro|depth|wide angle|超広角|望遠|デュアル|トリプル|マクロ/i.test(d.label));
+  return (plain[0] || pool[0] || null);
+}
+let chosenId = null;
+async function openStream(id) {
+  return navigator.mediaDevices.getUserMedia({
     audio: false,
-    video: { facingMode: { ideal: 'environment' }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } }
+    video: Object.assign(id ? { deviceId: { exact: id } } : { facingMode: { ideal: 'environment' } },
+      { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } })
   });
+}
+async function startCam() {
+  stream = await openStream(chosenId);
+  // 許可が出た後なら名前が読める。メインのレンズでなければ掴み直す
+  try {
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    const cur = stream.getVideoTracks()[0].getSettings().deviceId;
+    if (!chosenId) {
+      const best = pickBack(cams);
+      if (best && best.deviceId && best.deviceId !== cur) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = await openStream(best.deviceId);
+      }
+      chosenId = stream.getVideoTracks()[0].getSettings().deviceId || (best && best.deviceId) || null;
+    }
+    const sel = $('camSel');
+    sel.innerHTML = '';
+    cams.forEach((d, i) => { const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || ('カメラ ' + (i + 1)); sel.appendChild(o); });
+    sel.value = stream.getVideoTracks()[0].getSettings().deviceId || chosenId || '';
+    $('camRow').hidden = cams.length < 2;
+  } catch (e) {}
   track = stream.getVideoTracks()[0];
   vid.srcObject = stream;
   await vid.play();
@@ -307,6 +340,10 @@ $('startBtn').onclick = async () => {
     running = false; $('startBtn').disabled = false;
     setStatus('カメラが使えませんでした（' + (e.name || e) + '）。カメラの許可を確かめてください', 'bad');
   }
+};
+$('camSel').onchange = () => {
+  chosenId = $('camSel').value;
+  if (running && !SIM) { running = false; stopCam(); $('startBtn').disabled = false; $('startBtn').click(); }
 };
 $('againBtn').onclick = () => $('startBtn').click();
 </script>
