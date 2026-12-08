@@ -108,6 +108,7 @@
     </div>
     <div id="motions" class="views" hidden>
       <button type="button" data-motion="banzaiSide" class="sel">腕を前に上げる<small>横から撮る</small></button>
+      <button type="button" data-motion="banzaiFront">腕を前に上げる・左右差<small>正面から撮る</small></button>
       <button type="button" data-motion="banzai">腕を横に上げる<small>正面から撮る</small></button>
       <button type="button" data-motion="keppatsu">結髪<small>正面から撮る</small></button>
       <button type="button" data-motion="kettai">結帯<small>後ろから撮る・片手ずつ</small></button>
@@ -246,6 +247,7 @@
   const MOTIONS = {
     banzai: { label: '腕を横に上げる', guide: '正面を向き、両腕を体の横からできるところまで上げて止めてもらう。' },
     banzaiSide: { label: '腕を前に上げる', side: true, guide: '横を向き、カメラ側の腕を体の前からできるところまで上げて止めてもらう。' },
+    banzaiFront: { label: '腕を前に上げる・左右差', guide: '正面を向き、両腕を体の前からできるところまで上げて止めてもらう（バンザイ）。角度は横からの「腕を前に上げる」で測る。' },
     keppatsu: { label: '結髪', guide: '正面を向き、手を頭の後ろへ回して肘を開いて止めてもらう。' },
     kettai: { label: '結帯', hand: true, guide: '後ろを向き、選んだ方の手を背中に回して、できるところまで上へ上げて止めてもらう。反対の手は下ろしたまま。' },
     flex: { label: '前屈', side: true, guide: '横を向き、膝を伸ばして前に曲げて止めてもらう。' },
@@ -265,7 +267,7 @@
   });
   const isNeck = (id) => id.indexOf('neck') === 0;
   const partOf = (id) => isNeck(id) ? 'neck'
-    : ['banzaiSide', 'banzai', 'keppatsu', 'kettai'].includes(id) ? 'shoulder' : 'trunk';
+    : ['banzaiSide', 'banzaiFront', 'banzai', 'keppatsu', 'kettai'].includes(id) ? 'shoulder' : 'trunk';
   Object.keys(MOTIONS).forEach((id) => {
     const mo = MOTIONS[id];
     if (mo.hand) { // 片手ずつ行う検査
@@ -467,7 +469,7 @@
   }
   function steadyIds() {
     const id = VIEWS[currentView].motion;
-    if (['banzai', 'banzaiSide', 'keppatsu', 'kettai'].includes(id)) return [11, 12, 13, 14, 15, 16];
+    if (['banzai', 'banzaiFront', 'banzaiSide', 'keppatsu', 'kettai'].includes(id)) return [11, 12, 13, 14, 15, 16];
     if (id && isNeck(id)) return [0, 7, 8, 11, 12];
     return [0, 11, 12, 23, 24];
   }
@@ -786,6 +788,21 @@
           rows.push([name + '手と頭の距離（胴比）', Math.hypot(wr.x - head.x, wr.y - head.y) / torso * 100, 0, '％']);
         }
       });
+    } else if (id === 'banzaiFront') {
+      // 正面からは前へ上げた腕の角度は測れないため、左右の差と逃げ方（すくみ・傾き）を見る
+      const arms = armsByClient(p, false);
+      used = used.concat([7, 8, 13, 14, 15, 16]);
+      const hand = (a) => (p(a[0]).y - p(a[2]).y) / torso * 100; // 肩の高さ0、胴の長さ分上で100
+      const neck = (a, ear) => (p(a[0]).y - p(ear).y) / torso * 100; // 耳と肩の上下の間（小さいほどすくむ）
+      // 画面の左＝お客様の右。耳も同じ側を使う
+      const earR = p(7).x < p(8).x ? 7 : 8, earL = earR === 7 ? 8 : 7;
+      rows = [
+        ['右手首の高さ（肩0・胴の長さ100）', hand(arms.right), 0, ''],
+        ['左手首の高さ（肩0・胴の長さ100）', hand(arms.left), 0, ''],
+        ['右肩と耳の間（胴比）', neck(arms.right, earR), 0, '％'],
+        ['左肩と耳の間（胴比）', neck(arms.left, earL), 0, '％'],
+        ['体の傾き（＋右・−左）', Math.atan2(hipC.x - shC.x, hipC.y - shC.y) * 180 / Math.PI, 1, '°', 'noSweep']
+      ];
     } else if (id === 'kettai') {
       // 片手ずつ撮る。後ろ姿なので、お客様の右手は画面の右
       const arms = armsByClient(p, true);
@@ -843,6 +860,17 @@
       const r = m.rows[0][1], l = m.rows[1][1], d = r - l;
       if (Math.min(r, l) < 20 && Math.abs(d) >= 10) c.push('片腕だけ上げているようです。左右を比べるには、両腕を上げてもらってください。');
       else c.push(Math.abs(d) >= 10 ? (d < 0 ? '右' : '左') + 'の方が上がりにくい傾向があります（目安）。' : '左右の差は小さめです（目安）。');
+    }
+    if (id === 'banzaiFront') {
+      const val = (k) => (m.rows.find(r => r[0].startsWith(k)) || [0, 0])[1];
+      const r = val('右手首'), l = val('左手首'), d = r - l;
+      if (Math.min(r, l) < 0 && Math.abs(d) >= 30) c.push('片腕だけ上げているようです。左右を比べるには、両腕を上げてもらってください。');
+      else c.push(Math.abs(d) >= 10 ? (d < 0 ? '右' : '左') + '手の方が上がりにくい傾向があります（目安）。' : '左右の手の高さの差は小さめです（目安）。');
+      const s = val('右肩と耳') - val('左肩と耳');
+      if (Math.abs(s) >= 5) c.push((s < 0 ? '右' : '左') + '肩の方がすくみ気味です（肩が耳に近づく・目安）。');
+      const lean = val('体の傾き');
+      if (Math.abs(lean) >= 3) c.push('体が' + (lean > 0 ? '右' : '左') + 'へ傾いています。上げにくい側をかばっているかもしれません（目安）。');
+      c.push('※ 前へ上げた角度は正面からは測れません。角度は横からの「腕を前に上げる」で測ってください。');
     }
     if (id === 'kettai' && v.hand) {
       const other = list && sameDayOther(list, m, day);
@@ -1291,7 +1319,7 @@
     if (id === 'flex' || id === 'ext') return [v.arm[0], v.arm[3], v.arm[4], v.arm[4] === 24 ? 28 : 27];
     if (id === 'bendR' || id === 'bendL') return [11, 12, 23, 24];
     if (id === 'kettai') return [11, 12, 15, 16, 23, 24];
-    if (id === 'keppatsu') return [7, 8, 11, 12, 13, 14, 15, 16, 23, 24];
+    if (id === 'keppatsu' || id === 'banzaiFront') return [7, 8, 11, 12, 13, 14, 15, 16, 23, 24];
     return [11, 12, 13, 14, 15, 16, 23, 24];
   }
   // 画面に映る大きさに対する、絵の大きさの倍率（指でつまむ範囲を画面の大きさで決めるため）
@@ -1504,7 +1532,8 @@
   const sweepBtn = document.getElementById('sweepBtn');
   let sweep = null, pendingSeries = null;
   // 大きいほど可動域が大きい値の合計（％の行は距離なので除く）
-  function sweepScore(m) { return m.rows.filter(r => r[3] !== '％').reduce((s, r) => s + r[1], 0); }
+  function swept(r) { return r[3] !== '％' && r[4] !== 'noSweep'; } // 動きを測る時の合計・曲線に使う行
+  function sweepScore(m) { return m.rows.filter(r => swept(r)).reduce((s, r) => s + r[1], 0); }
   function sweepStep() {
     const m = latest;
     if (!m || m.unclear || m.wrongSide) return;
@@ -1515,7 +1544,7 @@
     // 曲線の点（約0.2秒ごと）
     if (now - sweep.lastSample >= 200) {
       sweep.lastSample = now;
-      sweep.samples.push({ t: (now - sweep.start) / 1000, vals: m.rows.filter(r => r[3] !== '％').map(r => r[1]) });
+      sweep.samples.push({ t: (now - sweep.start) / 1000, vals: m.rows.filter(r => swept(r)).map(r => r[1]) });
     }
     const left = Math.max(0, Math.ceil((sweep.end - performance.now()) / 1000));
     statusEl.textContent = 'ゆっくり大きく動かしてもらってください。あと' + left + '秒（今までの最大 ' +
@@ -1533,7 +1562,7 @@
     latest = s.best.m;
     latest.moving = false;
     // 曲線は、最大の瞬間の記録と一緒に残す
-    const names = latest.rows.filter(r => r[3] !== '％').map(r => r[0].replace(/（.*）/, ''));
+    const names = latest.rows.filter(r => swept(r)).map(r => r[0].replace(/（.*）/, ''));
     pendingSeries = s.samples.length >= 3 ? {
       m: latest, sec: SWEEP_SEC, peak: Math.round(s.best.t * 10) / 10, names: names,
       t: s.samples.map(x => Math.round(x.t * 10) / 10),
