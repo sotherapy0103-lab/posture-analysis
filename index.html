@@ -1783,6 +1783,8 @@
       if (base.spread) m.spread = base.spread;
       if (base.sway) m.sway = base.sway;
       if (base.fromPhoto) m.fromPhoto = true;
+      if (base.precise) m.precise = true;
+      if (base.beauty) m.beauty = base.beauty; // 体の輪郭から測った美容の数値と線は、点を直しても変わらない
       m.edited = true;
       return m;
     } finally { currentView = cv; sitting = si; }
