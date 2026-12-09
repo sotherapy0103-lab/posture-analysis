@@ -530,6 +530,82 @@
     return !!v && !v.face && !v.faceSide && !v.supine && (!v.motion || ['flex', 'ext', 'bendR', 'bendL', 'squatSide', 'squatFront'].includes(v.motion));
   }
 
+  // スマホの傾きを差し引く：本当の水平が画面の上で d°に見える時、点を画面の真ん中を中心に −d°回してから測る
+  function levelLm(lm, W, H, d) {
+    if (!d) return lm;
+    const r = -d * Math.PI / 180, c = Math.cos(r), s = Math.sin(r), cx = W / 2, cy = H / 2;
+    return lm.map(q => {
+      if (!q) return q;
+      const x = q.x * W - cx, y = q.y * H - cy;
+      return Object.assign({}, q, { x: (cx + x * c - y * s) / W, y: (cy + x * s + y * c) / H });
+    });
+  }
+  // 今の向きで数値を出す。傾きが数値に入る向きは、スマホの傾きを差し引く（d が分からぬ時はそのまま）
+  function computeAt(lm, world, W, H, d) {
+    if (VIEWS[currentView].face) return computeFace(lm, W, H);
+    const lv = tiltMatters(currentView) && typeof d === 'number';
+    const L = lv ? levelLm(lm, W, H, d) : lm;
+    const m = VIEWS[currentView].motion ? computeMotion(L, world, W, H) : computeMetrics(L, W, H);
+    if (lv) m.levelled = Math.round(d * 10) / 10;
+    return m;
+  }
+
+  // ---- 撮る時に2秒止まってもらい、その間の読み取りをまとめる（姿勢・顔。動きの検査は「動きを測る」で別に測る） ----
+  // 動画は残さない。2秒の間に3こまを写し取り、精密な読み取りの部品で読み直して真ん中の値を使う
+  const HOLD_MS = 2000, HOLD_SHOTS = [300, 1100, 1900];
+  let hold = null;
+  function holdStill() {
+    return new Promise((done) => {
+      const h = { frames: [], shots: [], start: performance.now() };
+      h.finish = () => { if (hold !== h) return; hold = null; clearTimeout(h.timer); done(h); };
+      h.timer = setTimeout(h.finish, HOLD_MS + 2500); // 読み取れぬまま待ち続けないように
+      hold = h;
+    });
+  }
+  function holdStep(raw, world, hz) {
+    const h = hold, el = performance.now() - h.start;
+    h.frames.push({ lm: raw, world: world, d: hz.d, t: hz.t });
+    if (h.shots.length < HOLD_SHOTS.length && el >= HOLD_SHOTS[h.shots.length]) h.shots.push({ img: copyCanvas(cleanCanvas), d: hz.d, t: hz.t });
+    statusEl.textContent = 'そのまま動かずにお待ちください…あと' + Math.max(1, Math.ceil((HOLD_MS - el) / 1000)) + '秒';
+    if (el >= HOLD_MS) h.finish();
+  }
+  const POSE_HEAVY = 'pose_landmarker/pose_landmarker_heavy/float16/1/pose_landmarker_heavy.task';
+  let heavyP = null;
+  function heavyTask() {
+    if (!heavyP) {
+      heavyP = loadBase().then(({ v, files }) => v.PoseLandmarker.createFromOptions(files,
+        { baseOptions: { modelAssetPath: MODELS + POSE_HEAVY }, runningMode: 'IMAGE', numPoses: 1 }))
+        .catch((e) => { heavyP = null; throw e; });
+    }
+    return heavyP;
+  }
+  // 精密な部品で数枚を読み直し、点ごとに真ん中の値をとる
+  async function heavyRead(imgs) {
+    const t = await heavyTask(), out = [];
+    imgs.forEach(c => { const r = t.detect(c); if (r.landmarks && r.landmarks[0]) out.push(r.landmarks[0]); });
+    return out.length ? medianOf(out) : null;
+  }
+  // 2秒の間の揺れ（項目ごとの標準偏差）
+  function spreadOf(frames, W, H) {
+    const vals = {};
+    frames.forEach(f => {
+      try {
+        rowsOf(computeAt(f.lm, f.world, W, H, f.d)).forEach(r => {
+          if (typeof r[1] === 'number' && isFinite(r[1])) (vals[r[0]] = vals[r[0]] || []).push(r[1]);
+        });
+      } catch (e) { /* 読めぬこまは飛ばす */ }
+    });
+    const sd = {};
+    Object.keys(vals).forEach(k => {
+      const a = vals[k];
+      if (a.length < 5) return;
+      const mu = a.reduce((x, y) => x + y, 0) / a.length;
+      sd[k] = Math.round(Math.sqrt(a.reduce((x, y) => x + (y - mu) ** 2, 0) / (a.length - 1)) * 100) / 100;
+    });
+    return sd;
+  }
+  const midVal = (a) => { const b = a.filter(x => typeof x === 'number'); return b.length ? median(b) : null; };
+
   // ---- 読み取りのならし ----
   // 一コマだけだと点が揺れるため、直近1秒の読み取りの中央値を使う
   const SMOOTH_MS = 1000, SMOOTH_MAX = 15;
@@ -799,14 +875,14 @@
       frames = frames.filter(f => now - f.t <= (sweep ? 500 : SMOOTH_MS)).slice(-SMOOTH_MAX);
       const lm = medianOf(frames.map(f => f.lm));
       const world = frames.every(f => f.world) ? medianOf(frames.map(f => f.world)) : res.world;
-      latest = isFaceResult ? computeFace(lm, W, H)
-        : VIEWS[currentView].motion ? computeMotion(lm, world, W, H) : computeMetrics(lm, W, H);
+      latest = isFaceResult ? computeFace(lm, W, H) : computeAt(lm, world, W, H, hz.d);
       latest.moving = isFaceResult
         ? movement([1, 33, 263, 152], W, H, Math.hypot((lm[263].x - lm[33].x) * W, (lm[263].y - lm[33].y) * H)) > 0.1
         : movement(steadyIds(), W, H, torsoOf(lm, W, H)) > 0.07;
       latest.phoneTilt = phoneTilt();
       if (source === 'photo') latest.fromPhoto = true;
       lastRead = { lm: lm, world: world, hz: hz };
+      if (hold) holdStep(raw, res.world, hz);
       if (sweep) sweepStep();
       paint(res.image, lm, latest, live);
       showResult(latest, makeComments(latest), null);
@@ -1213,9 +1289,16 @@
     if (m.fromPhoto && tiltMatters(m.view)) {
       c.push('※ 写真から読み取ったため、撮った時のスマホの水平は確かめられていません。角度はその分ずれることがあります。');
     }
-    if (tiltMatters(m.view) && m.phoneTilt > 2) {
+    if (tiltMatters(m.view) && typeof m.levelled === 'number') {
+      if (Math.abs(m.levelled) >= 0.5) c.push('※ スマホの傾き（約' + Math.abs(m.levelled).toFixed(1) + '°）は、数値から差し引いて測りました。');
+    } else if (tiltMatters(m.view) && m.phoneTilt > 2) {
       c.push('※ スマホが約' + m.phoneTilt.toFixed(1) + '°傾いています。その分だけ角度がずれます。画面左下が「スマホ水平 OK」になるように構えてください。');
     }
+    if (m.spread) {
+      const big = rowsOf(m).filter(r => r[3] === '°' && typeof m.spread[r[0]] === 'number').reduce((x, r) => Math.max(x, m.spread[r[0]]), 0);
+      if (big >= 1.5) c.push('※ 撮った2秒の間に角度が揺れていました（最大 ±' + big.toFixed(1) + '°）。動かずに、もう一度撮るとより確かです。');
+    }
+    if (m.precise) c.push('※ 精密な読み取りで確かめた数値です。');
     return c;
   }
 
@@ -1362,6 +1445,7 @@
     const shown = record ? record.m : m;
     metricsEl.innerHTML = (isHrv(shown) ? '' : '向き：') + viewLabel(shown) + '<br>' +
       rowsOf(shown).map(r => escapeHtml(r[0] + '：' + r[1].toFixed(r[2]) + r[3]) +
+        (shown.spread && typeof shown.spread[r[0]] === 'number' ? '<small style="color:#6a7a86">（揺れ ±' + shown.spread[r[0]].toFixed(r[2] > 1 ? 2 : 1) + r[3] + '）</small>' : '') +
         (NORMS[r[0]] ? '<br><small style="color:#2f6f6f">　' + escapeHtml(NORMS[r[0]]) + '</small>' : '')).join('<br>') +
       (isHrv(shown) ? '<br><small>' + escapeHtml(NORM_NOTE) + '</small>' : '');
     const rec = record || (shownRecord && shownRecord.m === m ? shownRecord : null);
@@ -1556,8 +1640,9 @@
     const cv = currentView, si = sitting;
     currentView = base.view; sitting = !!base.sit;
     try {
-      const m = VIEWS[base.view].motion ? computeMotion(lm, world, W, H) : computeMetrics(lm, W, H);
+      const m = computeAt(lm, world, W, H, base.levelled);
       m.moving = base.moving; m.phoneTilt = base.phoneTilt;
+      if (base.spread) m.spread = base.spread;
       if (base.fromPhoto) m.fromPhoto = true;
       m.edited = true;
       return m;
@@ -2030,9 +2115,47 @@
     showTools();
   });
 
+  // 2秒止まってもらい（カメラの時）、精密な部品で読み直して、latest・lastRead・写真を差し替える
+  async function steadyShot() {
+    const W = view.width, H = view.height, face = !!VIEWS[currentView].face;
+    let frames = [], shots = [];
+    if (source === 'camera' && running) {
+      shootBtn.disabled = true;
+      const h = await holdStill();
+      shootBtn.disabled = frozen || !running;
+      if (!running || frozen) return false;
+      frames = h.frames; shots = h.shots;
+      if (frames.length < 5) { statusEl.textContent = '2秒の間に体が読み取れませんでした。映し直してから撮影してください。'; return false; }
+    } else {
+      shots = [{ img: copyCanvas(cleanCanvas), d: null, t: null }];
+    }
+    const d = source === 'camera' ? midVal(frames.map(f => f.d)) : null, t = source === 'camera' ? midVal(frames.map(f => f.t)) : null;
+    let lm = frames.length ? medianOf(frames.map(f => f.lm)) : lastRead && lastRead.lm, precise = false;
+    const world = frames.length && frames.every(f => f.world) ? medianOf(frames.map(f => f.world)) : lastRead && lastRead.world;
+    if (!face && shots.length) {
+      statusEl.textContent = '精密な読み取りで確かめています…（初めての時は部品の読み込みに少し時間がかかります）';
+      waiting(true);
+      try { const hv = await heavyRead(shots.map(x => x.img)); if (hv) { lm = hv; precise = true; } } catch (e) { /* いつもの読み取りのまま */ } finally { waiting(false); }
+    }
+    if (!lm) return false;
+    const prev = latest, m = computeAt(lm, world, W, H, d);
+    m.moving = prev.moving; m.phoneTilt = typeof t === 'number' ? t : prev.phoneTilt;
+    if (prev.fromPhoto) m.fromPhoto = true;
+    if (precise) m.precise = true;
+    if (frames.length) m.spread = spreadOf(frames, W, H);
+    latest = m;
+    lastRead = { lm: lm, world: world, hz: { d: d, t: typeof t === 'number' ? t : (lastRead && lastRead.hz.t) } };
+    const last = shots[shots.length - 1];
+    if (last && source === 'camera') cleanCtx.drawImage(last.img, 0, 0);
+    return true;
+  }
   async function shoot() {
     const name = nameEl.value.trim();
     if (!name) { alert('お名前を入れてから撮影してください。'); return; }
+    if (hold) return;
+    if (latest && !latest.wrongSide && !VIEWS[currentView].motion && !isHrv({ view: currentView })) {
+      if (!(await steadyShot())) return;
+    }
     const m = latest;
     if (!m) { statusEl.textContent = '映っていません。映し直してから撮影してください。'; return; }
     // 向きの取り違えは数値が逆さになるため、記録しない
