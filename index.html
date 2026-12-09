@@ -1803,7 +1803,8 @@
     editing.drag = best;
     editing.sel = best;
     // 点は指の下へ飛ばさず、指を動かした分の半分だけ動かす（細かく合わせやすく）
-    editing.from = { q: q, x: editing.lm[best].x, y: editing.lm[best].y };
+    // 画面の外と読まれた点（足首など）は、画面の端から動かし始める（外のままだと「見えない点」として膝の向きが出ない）
+    editing.from = { q: q, x: clamp01(editing.lm[best].x), y: clamp01(editing.lm[best].y) };
     showTools();
     editPaint(false);
     try { view.setPointerCapture(e.pointerId); } catch (err) { /* 指が画面の外へ出ても続けるためのもの。使えなくても動かせる */ }
@@ -1812,8 +1813,8 @@
   view.addEventListener('pointermove', (e) => {
     if (!editing || editing.drag === null) return;
     const q = toCanvas(e), p = editing.lm[editing.drag], f = editing.from, slow = 0.5;
-    p.x = f.x + (q.x - f.q.x) * slow / view.width;
-    p.y = f.y + (q.y - f.q.y) * slow / view.height;
+    p.x = clamp01(f.x + (q.x - f.q.x) * slow / view.width);
+    p.y = clamp01(f.y + (q.y - f.q.y) * slow / view.height);
     p.visibility = 1; // 手で置いた点は「見えている」とみなす
     editing.moved = true;
     editPaint(true);
@@ -1871,8 +1872,8 @@
   document.querySelectorAll('[data-nudge]').forEach((b) => b.addEventListener('click', () => {
     if (!editing || editing.sel === null || editing.sel === undefined) return;
     const [dx, dy] = b.dataset.nudge.split(',').map(Number), p = editing.lm[editing.sel];
-    p.x += dx / view.width;
-    p.y += dy / view.height;
+    p.x = clamp01(clamp01(p.x) + dx / view.width);
+    p.y = clamp01(clamp01(p.y) + dy / view.height);
     p.visibility = 1;
     editing.moved = true;
     editPaint(true);
