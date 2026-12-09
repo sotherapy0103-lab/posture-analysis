@@ -80,6 +80,10 @@
   #view.editing{touch-action:none;cursor:grab}
   #holdNote{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(0,0,0,.35);color:#fff;font-size:34px;font-weight:bold;text-align:center;padding:16px;line-height:1.4;text-shadow:0 2px 6px rgba(0,0,0,.8);pointer-events:none}
   #holdNote b{font-size:64px;color:#ffd54a}
+  #nudgeBar{display:flex;align-items:center;gap:6px;margin:8px 0;flex-wrap:wrap}
+  #nudgeBar[hidden]{display:none}
+  #nudgeBar span{flex:1 1 100%;font-size:14px;font-weight:bold;color:#2f4f4f}
+  #nudgeBar button{flex:1;margin:0;font-size:24px;padding:12px 0;min-height:56px}
   #tripodTip{margin:8px 0;padding:10px 12px;background:#fff4d6;border-left:6px solid #e0a000;border-radius:6px;font-size:16px;font-weight:bold;line-height:1.6;color:#4a3a00}
   #waitNote{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.5);color:#fff;font-size:20px;font-weight:bold;text-align:center;padding:16px}
   .tools{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
@@ -192,7 +196,8 @@
       <p id="hrvDbg" class="note"></p>
     </div>
     <div id="stage"><canvas id="view" width="1280" height="720"></canvas><div id="waitNote" hidden>このままお待ちください</div><div id="holdNote" hidden></div></div>
-    <p id="tripodTip" hidden>なるべく三脚を使ってください。<br>・スマホのレンズを床から85cmの高さに<br>・スマホはまっすぐ（画面左下の「スマホ水平」「前後の傾き」が両方OK）<br>・三脚とお客様の立ち位置は、毎回同じ所に<br>・撮影ボタンの後、5秒間はお客様に動かないでもらう</p>
+    <div id="nudgeBar" hidden><span id="nudgeName"></span><button type="button" data-nudge="-1,0" aria-label="左へ">←</button><button type="button" data-nudge="0,-1" aria-label="上へ">↑</button><button type="button" data-nudge="0,1" aria-label="下へ">↓</button><button type="button" data-nudge="1,0" aria-label="右へ">→</button></div>
+    <p id="tripodTip" hidden>なるべく三脚を使ってください。<br>・スマホのレンズを床から85cmの高さに<br>・スマホはまっすぐ（画面左下の「スマホ水平」「前後の傾き」が両方OK）<br>・三脚とお客様の立ち位置は、毎回同じ所に<br>・撮影ボタンの後、5秒間はお客様に動かないでもらう<br>・自動で読み取った点は、撮るたびに少しずれます。<u>撮影したら、最後に「点を直す」で肩・骨盤などの点を先生が合わせる</u>のが基本です</p>
     <video id="video" playsinline muted></video>
     <p id="status" class="note">「①カメラ開始」を押し、お客様を全身が入るように映してください。</p>
     <div class="actions">
@@ -215,7 +220,7 @@
       <button id="editCancel" type="button" class="sub" hidden>やめる</button>
     </div>
     <input id="photoFile" type="file" accept="image/*" hidden>
-    <div class="warn">この解析は目安です。医療上の診断ではありません。カメラの角度や明るさで結果が変わります。写真と記録は、この端末の中だけに保存されます。</div>
+    <div class="warn">点は自動で付きますが、撮るたびに少しずれます。撮影したら、最後に「点を直す」で先生が合わせて記録してください。この解析は目安です。医療上の診断ではありません。カメラの角度や明るさで結果が変わります。写真と記録は、この端末の中だけに保存されます。</div>
   </section>
 
   <section class="card">
@@ -648,8 +653,12 @@
   const midVal = (a) => { const b = a.filter(x => typeof x === 'number'); return b.length ? median(b) : null; };
 
   // ---- 読み取りのならし ----
-  // 一コマだけだと点が揺れるため、直近1秒の読み取りの中央値を使う
-  const SMOOTH_MS = 1000, SMOOTH_MAX = 15;
+  // 一コマだけだと点が揺れるため、直近の読み取りの中央値を使う（姿勢は3秒・動きは追いつくように1秒）
+  const SMOOTH_MS = 1000, SMOOTH_POSTURE_MS = 3000, SMOOTH_MAX = 45;
+  const smoothMs = () => VIEWS[currentView].motion ? SMOOTH_MS : SMOOTH_POSTURE_MS;
+  // 映している間は、角度を整数で出す（細かな上下が目に入らぬように）。記録は小数1桁
+  let roughNow = false;
+  const deg = (v) => roughNow ? String(Math.round(v) || 0) : v.toFixed(1);
   let frames = [];
   function median(a) {
     const s = a.slice().sort((x, y) => x - y), h = s.length >> 1;
@@ -667,10 +676,11 @@
   }
   // ならす窓の中で、見張る点が一番大きく動いた幅（scale との比）
   function movement(ids, W, H, scale) {
-    if (frames.length < 3) return 0;
+    const t0 = frames.length ? frames[frames.length - 1].t - SMOOTH_MS : 0, fs = frames.filter(f => f.t >= t0); // 動いたかは直近1秒で見る
+    if (fs.length < 3) return 0;
     let worst = 0;
     ids.forEach((i) => {
-      const xs = frames.map(f => f.lm[i].x * W), ys = frames.map(f => f.lm[i].y * H);
+      const xs = fs.map(f => f.lm[i].x * W), ys = fs.map(f => f.lm[i].y * H);
       worst = Math.max(worst, Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)));
     });
     return worst / (scale || 1);
@@ -915,7 +925,7 @@
       const now = performance.now();
       frames.push({ t: now, lm: raw, world: res.world });
       // 連続で測る間は、ピークがならされて低くならぬよう窓を短くする
-      frames = frames.filter(f => now - f.t <= (sweep ? 500 : SMOOTH_MS)).slice(-SMOOTH_MAX);
+      frames = frames.filter(f => now - f.t <= (sweep ? 500 : smoothMs())).slice(-SMOOTH_MAX);
       const lm = medianOf(frames.map(f => f.lm));
       const world = frames.every(f => f.world) ? medianOf(frames.map(f => f.world)) : res.world;
       latest = isFaceResult ? computeFace(lm, W, H) : computeAt(lm, world, W, H, hz.d);
@@ -928,8 +938,11 @@
       lastRead = { lm: lm, world: world, hz: hz };
       if (hold) holdStep(raw, res.world, hz);
       if (sweep) sweepStep();
-      paint(res.image, lm, latest, live);
-      showResult(latest, makeComments(latest), null);
+      roughNow = true;
+      try {
+        paint(res.image, lm, latest, live);
+        showResult(latest, makeComments(latest), null);
+      } finally { roughNow = false; }
     } else {
       paint(res.image, null, null, live);
       frames = [];
@@ -1498,7 +1511,7 @@
   function showResult(m, comments, record) {
     const shown = record ? record.m : m;
     metricsEl.innerHTML = (isHrv(shown) ? '' : '向き：') + viewLabel(shown) + '<br>' +
-      rowsOf(shown).map(r => escapeHtml(r[0] + '：' + r[1].toFixed(r[2]) + r[3]) +
+      rowsOf(shown).map(r => escapeHtml(r[0] + '：' + (roughNow && !record && r[3] === '°' ? deg(r[1]) : r[1].toFixed(r[2])) + r[3]) +
         (shown.spread && typeof shown.spread[r[0]] === 'number' ? '<small style="color:#6a7a86">（揺れ ±' + shown.spread[r[0]].toFixed(r[2] > 1 ? 2 : 1) + r[3] + '）</small>' : '') +
         (NORMS[r[0]] ? '<br><small style="color:#2f6f6f">　' + escapeHtml(NORMS[r[0]]) + '</small>' : '')).join('<br>') +
       (isHrv(shown) ? '<br><small>' + escapeHtml(NORM_NOTE) + '</small>' : '');
@@ -1526,13 +1539,13 @@
       if (!m.sit) drawLine(knee, ankle, '#ffb020', 6);
       (m.sit ? [ear, sh, hip, knee] : [ear, sh, hip, knee, ankle]).forEach(q => drawDot(q, '#ffffff'));
       drawLabel('頭 ' + m.headFwd.toFixed(2), { x: ear.x + 20, y: ear.y - 20 }, '#7ab8ff');
-      drawLabel('上半身 ' + (m.lean >= 0 ? '前へ' : '後ろへ') + Math.abs(m.lean).toFixed(1) + '°', { x: sh.x + 20, y: (sh.y + hip.y) / 2 }, '#00e5a8');
+      drawLabel('上半身 ' + (m.lean >= 0 ? '前へ' : '後ろへ') + deg(Math.abs(m.lean)) + '°', { x: sh.x + 20, y: (sh.y + hip.y) / 2 }, '#00e5a8');
       return;
     }
     if (v.supine) {
       const ls = p(LM.L_SH), rs = p(LM.R_SH), lh = p(LM.L_HIP), rh = p(LM.R_HIP);
       const shC = { x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2 }, hipC = { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 };
-      const supText = (t) => Math.abs(t) < 0.5 ? '0°' : (t > 0 ? '左' : '右') + 'が足側 ' + Math.abs(t).toFixed(1) + '°';
+      const supText = (t) => Math.abs(t) < 0.5 ? '0°' : (t > 0 ? '左' : '右') + 'が足側 ' + deg(Math.abs(t)) + '°';
       ctx.setLineDash([12, 10]);
       drawLine(shC, hipC, 'rgba(255,255,255,0.8)', 3);
       ctx.setLineDash([]);
@@ -1543,7 +1556,7 @@
       drawLabel('骨盤 ' + supText(m.hipTilt), { x: hipC.x, y: hipC.y - 22 }, '#ffb020');
       return;
     }
-    const tiltText = (t) => Math.abs(t).toFixed(1) + '°' + (Math.abs(t) >= 0.5 ? ' ' + lowSide(t, m.view) + '下がり' : '');
+    const tiltText = (t) => deg(Math.abs(t)) + '°' + (Math.abs(t) >= 0.5 ? ' ' + lowSide(t, m.view) + '下がり' : '');
     const ls = p(LM.L_SH), rs = p(LM.R_SH), lh = p(LM.L_HIP), rh = p(LM.R_HIP);
     const le = p(LM.L_EAR), re = p(LM.R_EAR);
     const hipC = { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 };
@@ -1560,7 +1573,7 @@
     drawLabel('骨盤 ' + tiltText(m.hipTilt), { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 + 30 }, '#ffb020');
     if (typeof m.kneeR === 'number') {
       // 脚の線と膝の向き。正面ではお客様の右膝は画面の左
-      const kneeText = (t) => Math.abs(t) < 0.5 ? '0°' : (t > 0 ? 'O ' : 'X ') + Math.abs(t).toFixed(1) + '°';
+      const kneeText = (t) => Math.abs(t) < 0.5 ? '0°' : (t > 0 ? 'O ' : 'X ') + deg(Math.abs(t)) + '°';
       const legs = LEGS.slice().sort((a, b) => p(a[0]).x - p(b[0]).x);
       const back = m.view === 'back';
       legs.forEach((leg, k) => {
@@ -1686,15 +1699,39 @@
   const clamp01 = (v) => Math.min(1, Math.max(0, v));
   function pxScale() { const r = view.getBoundingClientRect(); return r.width ? view.width / r.width : 1; }
   function drawHandles(lm, W, H, ids) {
-    const k = pxScale();
+    const k = pxScale(), sel = editing ? editing.sel : null;
     ids.forEach((i) => {
       const q = { x: clamp01(lm[i].x) * W, y: clamp01(lm[i].y) * H }; // 画面の外と読まれた点は、画面の端に出してつまめるようにする
-      ctx.lineWidth = 3 * k;
-      ctx.strokeStyle = '#ffd54a';
-      ctx.fillStyle = 'rgba(255,213,74,0.25)';
+      const on = i === sel;
+      ctx.lineWidth = (on ? 4 : 3) * k;
+      ctx.strokeStyle = on ? '#ff4d6d' : '#ffd54a';
+      ctx.fillStyle = on ? 'rgba(255,77,109,0.2)' : 'rgba(255,213,74,0.25)';
       ctx.beginPath(); ctx.arc(q.x, q.y, 14 * k, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     });
+    if (sel !== null && sel !== undefined && lm[sel]) drawLoupe(lm, W, H, sel, k);
   }
+  // 拡大鏡：選んだ点のまわりを3倍にして、指のかからぬ隅に出す（十字の真ん中が点の位置）
+  function drawLoupe(lm, W, H, i, k) {
+    if (!shot || !shot.img) return;
+    const p = { x: clamp01(lm[i].x) * W, y: clamp01(lm[i].y) * H }, R = 75 * k, Z = 3, m = 12 * k;
+    const cx = p.x < W / 2 ? W - R - m : R + m;
+    const cy = p.y < R * 2 + m * 2 ? H - R - m : R + m;
+    const sw = R * 2 / Z;
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.closePath();
+    ctx.fillStyle = '#000'; ctx.fill();
+    ctx.clip();
+    ctx.drawImage(shot.img, p.x - sw / 2, p.y - sw / 2, sw, sw, cx - R, cy - R, R * 2, R * 2);
+    // 直している線も、拡大鏡の中に描く（ほかの点との位置関係が分かるように）
+    ctx.strokeStyle = 'rgba(255,77,109,0.95)'; ctx.lineWidth = 2 * k;
+    ctx.beginPath(); ctx.moveTo(cx - R, cy); ctx.lineTo(cx - 6 * k, cy); ctx.moveTo(cx + 6 * k, cy); ctx.lineTo(cx + R, cy);
+    ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy - 6 * k); ctx.moveTo(cx, cy + 6 * k); ctx.lineTo(cx, cy + R); ctx.stroke();
+    ctx.restore();
+    ctx.lineWidth = 3 * k; ctx.strokeStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+  }
+  const POINT_NAMES = { 0: '鼻', 7: '左耳', 8: '右耳', 11: '左肩', 12: '右肩', 13: '左ひじ', 14: '右ひじ', 15: '左手首', 16: '右手首',
+    23: '左の腰', 24: '右の腰', 25: '左膝', 26: '右膝', 27: '左足首', 28: '右足首' };
   // 記録した時の向き・座位で数値を出し直す
   function recompute(lm, world, base, W, H) {
     const cv = currentView, si = sitting;
@@ -1721,12 +1758,12 @@
     }
     editing = {
       lm: shot.lm.map(p => Object.assign({}, p)), m: shownRecord.m, moved: false,
-      list: await getList(shot.name), drag: null
+      list: await getList(shot.name), drag: null, sel: null
     };
     view.classList.add('editing');
     showTools();
     editPaint(false);
-    statusEl.textContent = '黄色の丸を指で動かすと、点の位置を直せます。終わったら「直し終える」を押してください。';
+    statusEl.textContent = '黄色の丸か、その少し下を指で触って動かすと、点を直せます（点は指の動きの半分だけ動き、隅の拡大鏡で位置を確かめられます）。触った点は、画像の下の矢印で1画素ずつ動かせます。終わったら「直し終える」を押してください。';
   }
   function editPaint(recalc) {
     const W = view.width, H = view.height;
@@ -1740,7 +1777,8 @@
   }
   view.addEventListener('pointerdown', (e) => {
     if (!editing) return;
-    const q = toCanvas(e), W = view.width, H = view.height, reach = 32 * pxScale();
+    // 点の少し下（指が点を隠さぬ所）を触ってもつかめるように、つかめる範囲を広くとる
+    const q = toCanvas(e), W = view.width, H = view.height, reach = 60 * pxScale();
     let best = null, bestD = reach;
     editIds(editing.m.view).forEach((i) => {
       const d = Math.hypot(clamp01(editing.lm[i].x) * W - q.x, clamp01(editing.lm[i].y) * H - q.y);
@@ -1748,14 +1786,19 @@
     });
     if (best === null) return;
     editing.drag = best;
+    editing.sel = best;
+    // 点は指の下へ飛ばさず、指を動かした分の半分だけ動かす（細かく合わせやすく）
+    editing.from = { q: q, x: clamp01(editing.lm[best].x), y: clamp01(editing.lm[best].y) };
+    showTools();
+    editPaint(false);
     try { view.setPointerCapture(e.pointerId); } catch (err) { /* 指が画面の外へ出ても続けるためのもの。使えなくても動かせる */ }
     e.preventDefault();
   });
   view.addEventListener('pointermove', (e) => {
     if (!editing || editing.drag === null) return;
-    const q = toCanvas(e), p = editing.lm[editing.drag];
-    p.x = Math.min(1, Math.max(0, q.x / view.width));
-    p.y = Math.min(1, Math.max(0, q.y / view.height));
+    const q = toCanvas(e), p = editing.lm[editing.drag], f = editing.from, slow = 0.5;
+    p.x = clamp01(f.x + (q.x - f.q.x) * slow / view.width);
+    p.y = clamp01(f.y + (q.y - f.q.y) * slow / view.height);
     p.visibility = 1; // 手で置いた点は「見えている」とみなす
     editing.moved = true;
     editPaint(true);
@@ -1810,12 +1853,24 @@
     showTools();
   }
   editBtn.addEventListener('click', startEdit);
+  document.querySelectorAll('[data-nudge]').forEach((b) => b.addEventListener('click', () => {
+    if (!editing || editing.sel === null || editing.sel === undefined) return;
+    const [dx, dy] = b.dataset.nudge.split(',').map(Number), p = editing.lm[editing.sel];
+    p.x = clamp01(clamp01(p.x) + dx / view.width);
+    p.y = clamp01(clamp01(p.y) + dy / view.height);
+    p.visibility = 1;
+    editing.moved = true;
+    editPaint(true);
+  }));
   editDone.addEventListener('click', finishEdit);
   editCancel.addEventListener('click', () => cancelEdit());
 
   // 撮影の下のボタン（重ね・手直し）と、お客様に渡す画像のボタンの出し入れ
   function showTools() {
     const tv = VIEWS[currentView];
+    const nb = document.getElementById('nudgeBar'), hasSel = !!(editing && editing.sel !== null && editing.sel !== undefined);
+    nb.hidden = !hasSel;
+    if (hasSel) document.getElementById('nudgeName').textContent = '選んだ点：' + (/[左右]/.test(POINT_NAMES[editing.sel] || '') ? 'お客様の' : '') + (POINT_NAMES[editing.sel] || '点') + '（矢印で1画素ずつ動きます）';
     document.getElementById('stopCamBtn').hidden = !(source === 'camera' && running);
     document.getElementById('tripodTip').hidden = !(tv && tiltMatters(currentView) && !isHrv({ view: currentView }));
     const canEdit = !!(frozen && shot && shownRecord && shownRecord.date === shot.date && editIds(shownRecord.m.view).length);
@@ -2291,7 +2346,7 @@
     await renderHistory();
     renderNames();
     checkBackup();
-    statusEl.textContent = '記録しました。点がずれていれば「点を直す」で直せます。上の向きを選ぶと、続けて次の向きを撮れます。';
+    statusEl.textContent = '記録しました。最後に「点を直す」で、肩・骨盤などの点を合わせてください（自動の点は撮るたびに少しずれます）。上の向きを選ぶと、続けて次の向きを撮れます。';
   }
   // ---- 記録ごとのメモ ----
   // 記録を開いている時はその記録のメモ。撮る前に書いたメモは、記録した時に一緒に残す
