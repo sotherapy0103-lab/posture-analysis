@@ -1731,8 +1731,8 @@
     ctx.lineWidth = 3 * k; ctx.strokeStyle = '#ffffff';
     ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
   }
-  const POINT_NAMES = { 0: '鼻', 7: '左耳', 8: '右耳', 11: '左肩', 12: '右肩', 13: '左ひじ', 14: '右ひじ', 15: '左手首', 16: '右手首',
-    23: '左の腰', 24: '右の腰', 25: '左膝', 26: '右膝', 27: '左足首', 28: '右足首' };
+  const POINT_NAMES = { 0: '鼻', 7: '左耳', 8: '右耳', 11: '左の肩（肩峰）', 12: '右の肩（肩峰）', 13: '左ひじ', 14: '右ひじ', 15: '左手首', 16: '右手首',
+    23: '左の腰（腸骨稜）', 24: '右の腰（腸骨稜）', 25: '左膝', 26: '右膝', 27: '左足首', 28: '右足首' };
   // 記録した時の向き・座位で数値を出し直す
   function recompute(lm, world, base, W, H) {
     const cv = currentView, si = sitting;
@@ -1764,7 +1764,7 @@
     view.classList.add('editing');
     showTools();
     editPaint(false);
-    statusEl.textContent = '黄色の丸か、その少し下を指で触って動かすと、点を直せます（点は指の動きの半分だけ動き、隅の拡大鏡で位置を確かめられます）。触った点は、画像の下の矢印で1画素ずつ動かせます。終わったら「直し終える」を押してください。';
+    statusEl.textContent = '黄色の丸か、その少し下を指で触って動かすと、点を直せます（点は指の動きの半分だけ動き、隅の拡大鏡で位置を確かめられます）。合わせる所は、肩＝肩峰、腰＝腸骨稜（腰骨の上のふち）、膝・足首＝見た目の中心です。触った点は、画像の下の矢印で1画素ずつ動かせます。終わったら「直し終える」を押してください。';
   }
   function editPaint(recalc) {
     const W = view.width, H = view.height;
