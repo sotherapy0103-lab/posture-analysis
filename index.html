@@ -198,7 +198,7 @@
     </div>
     <div id="stage"><canvas id="view" width="1280" height="720"></canvas><div id="waitNote" hidden>このままお待ちください</div><div id="holdNote" hidden></div></div>
     <div id="nudgeBar" hidden><span id="nudgeName"></span><button type="button" data-nudge="-1,0" aria-label="左へ">←</button><button type="button" data-nudge="0,-1" aria-label="上へ">↑</button><button type="button" data-nudge="0,1" aria-label="下へ">↓</button><button type="button" data-nudge="1,0" aria-label="右へ">→</button></div>
-    <div id="tripodTip" hidden>なるべく三脚を使ってください。<br>・スマホのレンズを床から85cmの高さに<br>・スマホはまっすぐ（画面左下の「スマホ水平」「前後の傾き」が両方OK）<br>・三脚とお客様の立ち位置は、毎回同じ所に<br>・服装はTシャツと短パンなど、体の線が分かるもの。ズボンのふちを腸骨稜（腰骨の上のふち）に合わせると、骨盤の点を合わせやすくなります<br>・撮影ボタンの後、5秒間はお客様に動かないでもらう<br>・自動の点は撮るたびに少しずれます。撮影したら、最後に「点を直す」で肩・骨盤などの点を合わせてください</div>
+    <div id="tripodTip" hidden>なるべく三脚を使ってください。<br>・スマホのレンズを床から85cmの高さに<br>・スマホはまっすぐ（画面左下の「スマホ水平」「前後の傾き」が両方OK）<br>・三脚とお客様の立ち位置は、毎回同じ所に<br>・立ち方は、かかとの間をこぶし一つ分あけ、つま先は正面（O脚・X脚が気になる方は、かかとと内くるぶしをそろえてもう一枚）<br>・服装はTシャツと短パンなど、体の線が分かるもの。ズボンのふちを腸骨稜（腰骨の上のふち）に合わせると、骨盤の点を合わせやすくなります<br>・撮影ボタンの後、5秒間はお客様に動かないでもらう<br>・自動の点は撮るたびに少しずれます。撮影したら、最後に「点を直す」で肩・骨盤などの点を合わせてください</div>
     <video id="video" playsinline muted></video>
     <p id="status" class="note">「①カメラ開始」を押し、お客様を全身が入るように映してください。</p>
     <div class="actions">
@@ -1415,7 +1415,7 @@
         : name + 'は' + (t > 0 ? 'O脚の向き（膝が外へ）' : 'X脚の向き（膝が内へ）') + 'の傾向があります（約' + Math.abs(t).toFixed(1) + '°・目安）';
       const said = [one('右膝', m.kneeR), one('左膝', m.kneeL)].filter(Boolean);
       c.push(said.length ? said.join('。') + '。' : '膝はほぼまっすぐです（目安）。');
-      c.push('※ O脚・X脚は、かかとをそろえ、つま先を正面に向けて立ってもらうと比べやすくなります。');
+      c.push('※ O脚・X脚は、毎回同じ立ち方（かかとの間をこぶし一つ分あけ、つま先は正面）で比べてください。O脚・X脚が気になる方は、かかとと内くるぶしをそろえて、もう一枚撮ると確かめやすくなります。');
     }
     return c;
   }
