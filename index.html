@@ -176,9 +176,9 @@
     <div id="hrvBox" hidden>
       <div id="hrvKinds" class="views">
         <button type="button" data-hrvkind="sit" class="sel">座って測る<small style="display:block;font-size:11px;opacity:.75">60秒</small></button>
-        <button type="button" data-hrvkind="orth">寝る→立つ<small style="display:block;font-size:11px;opacity:.75">約4分・試し</small></button>
+        <button type="button" data-hrvkind="orth">寝る→立つ<small style="display:block;font-size:11px;opacity:.75">約2分半・試し</small></button>
       </div>
-      <p id="hrvOrthGuide" class="note" hidden>【寝る→立つ】仰向けで指を当てて1分測り、合図が出たら<b>指を当てたまま</b>ゆっくり立って「立った」を押します。立ったまま3分測ります（1分を過ぎれば途中で終えられます）。<b style="color:#c62828">立ちくらみの恐れがあります。転んでも大丈夫な所で、必ずそばについてください。ふらついたらすぐ座るか横になってもらいます。</b></p>
+      <p id="hrvOrthGuide" class="note" hidden>【寝る→立つ】仰向けで指を当てて1分測り、合図が出たら<b>指を当てたまま</b>ゆっくり立って「立った」を押します。立ったまま75秒測ると、自動で終わります。<b style="color:#c62828">立ちくらみの恐れがあります。転んでも大丈夫な所で、必ずそばについてください。ふらついたらすぐ座るか横になってもらいます。</b></p>
       <p id="hrvSitGuide" class="note">【座って】座って1分ほど落ち着いてから、指を当てて60秒測ります。話さず・動かず・楽に息をしてもらってください。</p>
       <p class="note">指は、スマホの<b>後ろのカメラ</b>に<b>人差し指の腹</b>をそっと当てます。強く押さえすぎないこと。カメラが2つ以上ある機種は、下の小窓が<b>赤一色</b>になるレンズに当てます。</p>
       <div id="hrvCamRow" class="picks" hidden><span>使うレンズ</span><select id="hrvCam"></select></div>
@@ -3205,7 +3205,7 @@
     const gctx = grab.getContext('2d', { willReadFrequently: true });
     let stream = null, track = null, torchOn = false, on = false, chosenId = null, who = '';
     // 寝る→立つ：phase は lie（寝て測る）→ cue（立つ合図）→ stand（立って測る）
-    const LIE = 60, STAND = 180, STAND_MIN = 60;
+    const LIE = 60, STAND = 75, STAND_MIN = 75; // 主な値（立った直後の最高・30:15比・1分の心拍数）は75秒で出そろう
     let kind = 'sit', phase = '', cueT = 0, standT = 0;
     const stoodB = g('hrvStood');
     let samples = [], okTime = 0, okRun = 0, warmed = false, lastT = null, frames = 0, firstT = null, lastRGB = [0, 0, 0], lastPF = null;
@@ -3312,7 +3312,7 @@
         sec = LIE + Math.min(STAND, up); left = STAND - up;
         if (!last || !last.finger) setSt('立ったまま、指をカメラに当て直してください', '#c62828');
         else setSt('立ったまま測っています。ふらついたらすぐ座ってもらってください', '#2e7d32');
-        stopB.textContent = up >= STAND_MIN ? 'ここで終える（立って' + Math.floor(up) + '秒）' : 'やめる';
+        stopB.textContent = 'やめる';
       } else {
         if (!last || !last.finger) setSt('指をカメラにそっと当ててください', '#c62828');
         else if (!last.ok) setSt('そのまま…脈を探しています', '#b5642a');
@@ -3536,7 +3536,7 @@
       const seq = b.ibis.filter(o => o.t >= standT), pick = (lo, hi) => seq.slice(lo - 1, hi).filter(o => o.use).map(o => o.ibi);
       const s15 = pick(5, 25), l30 = pick(20, 40);
       const r3015 = s15.length >= 5 && l30.length >= 5 ? Math.max(...l30) / Math.min(...s15) : NaN;
-      const hr1 = hrAt(45, 75), hr3 = upSec >= 170 ? hrAt(150, 185) : NaN;
+      const hr1 = hrAt(45, 75);
       if (!isFinite(a.hr) || !isFinite(peak)) { setSt('脈を十分に拾えませんでした。寝た時・立った直後とも、指を当てたままにして、もう一度測ってください。', '#c62828'); return; }
       const qa = quality(a), rate = b.total ? b.used / b.total : 0;
       const q = /やり直し/.test(qa) || rate < 0.75 ? 'やり直し（拍の乱れ・不足）' : qa === '良' && rate >= 0.9 ? '良' : '可';
@@ -3544,7 +3544,6 @@
       if (/やり直し/.test(q) && !confirm('うまく測れませんでした（' + q + '）。\nこのまま記録しますか？\n\n「キャンセル」で記録せず、もう一度測れます。')) { setSt('記録しませんでした。もう一度測ってください。'); return; }
       const rows = [['寝た時の心拍数', a.hr, 0, ' 拍/分'], ['立った直後の最高心拍数', peak, 0, ' 拍/分'], ['上がり幅（最高−寝た時）', peak - a.hr, 0, ' 拍/分']];
       if (isFinite(hr1)) rows.push(['立って1分の心拍数', hr1, 0, ' 拍/分']);
-      if (isFinite(hr3)) rows.push(['立って3分の心拍数', hr3, 0, ' 拍/分']);
       if (isFinite(r3015)) rows.push(['30:15比（参考・立った後の戻り）', r3015, 2, '']);
       if (isFinite(a.rmssd)) rows.push(['寝た時のゆらぎ RMSSD', a.rmssd, 1, ' ms']);
       const m = { view: 'hrvOrth', quality: q, beats: a.used + b.used, beatsAll: a.total + b.total, fps: Math.round(fp * 10) / 10, torch: torch, standSec: Math.round(upSec), rows: rows };
@@ -3568,7 +3567,6 @@
         if (pr !== null && Math.abs(rise - pr) >= 5) out.push('上がり幅は前回（' + (new Date(prev.date).getMonth() + 1) + '/' + new Date(prev.date).getDate() + '）より' + (rise < pr ? '小さく' : '大きく') + 'なりました（+' + Math.round(pr) + '→+' + Math.round(rise) + '）。');
       } else out.push('初めての記録です。次からは前回と比べられます。');
       if (m.quality !== '良') out.push('※ 測れた質が「' + m.quality + '」です。立つ時も指を当てたままにすると確かになります。');
-      if (m.standSec < 170) out.push('※ 立って' + m.standSec + '秒で終えたため、3分の値はありません。');
       out.push('※ 起き抜け・食後・暑い部屋では上がりやすくなります。毎回同じ時間帯・同じ条件で測ってください。');
       return out;
     }
