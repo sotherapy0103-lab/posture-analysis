@@ -2818,10 +2818,12 @@
           const o = sameRow(old, r);
           if (o === null) return '<tr><td>' + escapeHtml(withNorm(r[0])) + '</td><td>—</td><td>' + r[1].toFixed(r[2]) + escapeHtml(r[3]) + '</td></tr>';
           const d = r[1] - o;
+          // 角度の差は、写真の読み取りと点の合わせの誤差（約±2°）を含む。小さい差には「誤差の範囲」と添える
+          const mark = r[3] === '°' && !isHrv(after.m) ? (Math.abs(d) <= 2 ? ' <small style="color:#8a6d00">誤差の範囲</small>' : Math.abs(d) >= 5 ? ' <small style="color:#2f6f6f">確かな変化</small>' : '') : '';
           return '<tr><td>' + escapeHtml(withNorm(r[0])) + '</td><td>' + o.toFixed(r[2]) + escapeHtml(r[3]) + '</td><td>' +
-            r[1].toFixed(r[2]) + escapeHtml(r[3]) + '（' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + '）</td></tr>';
+            r[1].toFixed(r[2]) + escapeHtml(r[3]) + '（' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + '）' + mark + '</td></tr>';
         }).join('') +
-        '</table><p class="note">' + (isHrv(after.m) ? '※ 時間帯・食事・眠り・測る前の過ごし方でも数値が動くため、同じ条件で測ると比べやすくなります。' : '※ 撮る距離や立ち位置が違うと数値が動くため、同じ条件で撮ると比べやすくなります。') + '</p>';
+        '</table><p class="note">' + (isHrv(after.m) ? '※ 時間帯・食事・眠り・測る前の過ごし方でも数値が動くため、同じ条件で測ると比べやすくなります。' : '※ 撮る距離や立ち位置が違うと数値が動くため、同じ条件で撮ると比べやすくなります。写真から測る角度には約±2°の誤差があり、2°以内の差は「誤差の範囲」、5°以上の差は「確かな変化」の目安です。') + '</p>';
       bind();
       const box = compareEl.querySelector('[data-align]');
       if (box) showAligned(box, before, after);
