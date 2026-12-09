@@ -1459,31 +1459,35 @@
   function scoreItems(m) {
     const v = VIEWS[viewOf(m)];
     if (useKind === 'biyou' || !v || m.rows || v.motion || v.face || v.faceSide || v.supine || v.hrv || viewOf(m) === 'oldSide') return null;
-    const cut = (x) => Math.min(20, Math.max(0, x));
+    // [名前, 引く点, 印]。印は ◎ほぼそろっている ○少し差 △差が目立つ。○で5〜10点、△で15〜25点引く（w＝重み）
     const out = [];
-    // [名前, 引く点, 印]。印は ◎ほぼそろっている ○少し差 △差が目立つ
-    const add = (name, a, good, bad, pen, w) => out.push([name, cut(pen) * (a < good ? 0 : w), a < good ? '◎' : a < bad ? '○' : '△']);
-    const tilt = (name, t, w) => { const a = Math.abs(t); add(name, a, 1.5, 3, (a - 1.5) * 10 / 3, w); };
+    const add = (name, x, good, bad, w) => {
+      const pen = x < good ? 0 : x < bad ? 5 + (x - good) / (bad - good) * 5 : Math.min(25, 15 + (x - bad) / (bad - good) * 7.5);
+      out.push([name, pen * w, x < good ? '◎' : x < bad ? '○' : '△']);
+    };
+    const tilt = (name, t, w) => add(name, Math.abs(t), 1.5, 3, w);
     if (v.side) {
-      if (typeof m.headFwd === 'number') { const a = Math.max(0, m.headFwd); add('頭の前後', a, 0.15, 0.25, (a - 0.15) * 100, 1); }
-      if (typeof m.lean === 'number') { const a = Math.abs(m.lean); add('上半身の傾き', a, 3, 5, (a - 2) * 5 / 3, 1); }
+      if (typeof m.headFwd === 'number') add('頭の前後', Math.max(0, m.headFwd), 0.15, 0.25, 1);
+      if (typeof m.lean === 'number') add('上半身の傾き', Math.abs(m.lean), 3, 5, 1);
     } else {
       if (typeof m.shoulderTilt !== 'number' || typeof m.hipTilt !== 'number') return null;
       tilt('肩', m.shoulderTilt, 1); tilt('骨盤', m.hipTilt, 1); tilt('肩と骨盤の食い違い', m.shoulderTilt - m.hipTilt, 0.5);
-      const knee = (name, t) => { const a = Math.abs(t); add(name, a, 3, 5, (a - 3) * 10 / 3, 0.5); };
-      if (typeof m.kneeR === 'number') { knee('右膝', m.kneeR); knee('左膝', m.kneeL); }
+      if (typeof m.kneeR === 'number') { add('右膝', Math.abs(m.kneeR), 3, 5, 0.5); add('左膝', Math.abs(m.kneeL), 3, 5, 0.5); }
     }
     return out.length ? out : null;
   }
   function scoreOf(m) {
     const items = scoreItems(m);
-    return items ? Math.max(0, Math.round((100 - items.reduce((x, it) => x + it[1], 0)) / 5) * 5) : null;
+    if (!items) return null;
+    const n = Math.max(0, Math.round((100 - items.reduce((x, it) => x + it[1], 0)) / 5) * 5);
+    // 差のある項目が一つでもあれば、上の点は出さない（△は80点まで、○は90点まで）
+    return Math.min(n, items.some(it => it[2] === '△') ? 80 : items.some(it => it[2] === '○') ? 90 : 100);
   }
   function scoreComments(m) {
     const items = scoreItems(m);
     if (!items) return [];
     const n = scoreOf(m);
-    return ['姿勢の目安 ' + n + '点：' + (n >= 90 ? 'そろっています。' : n >= 80 ? 'おおむねそろっています。' : '差が目立つ所があります。') +
+    return ['姿勢の目安 ' + n + '点：' + (n >= 95 ? 'そろっています。' : n >= 85 ? 'おおむねそろっています。' : items.some(it => it[2] === '△') ? '差が目立つ所があります。' : '少しずつ差があります。') +
       '（' + items.map(it => it[0] + it[2]).join('・') + '）' + (m.kneeHidden ? '膝は写っていないため、点に入っていません。' : '') +
       '※ 写真から見た目安で、診断ではありません。'];
   }
