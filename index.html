@@ -1668,7 +1668,7 @@
   function editIds(viewId) {
     const v = VIEWS[viewId];
     if (!v || v.face || v.faceSide || v.hrv) return [];
-    if (!v.motion) return v.side ? v.ids : [7, 8, 11, 12, 23, 24];
+    if (!v.motion) return v.side ? v.ids : v.supine ? [7, 8, 11, 12, 23, 24] : [7, 8, 11, 12, 23, 24, 25, 26, 27, 28]; // 正面・後ろは膝の向きも測るため、膝と足首も直せる
     const id = v.motion;
     if (/rot/i.test(id)) return [];
     if (id === 'neckFlex' || id === 'neckExt') return v.dir === 1 ? [8, 5, 12, 24] : [7, 2, 11, 23];
@@ -1683,11 +1683,12 @@
     return [11, 12, 13, 14, 15, 16, 23, 24];
   }
   // 画面に映る大きさに対する、絵の大きさの倍率（指でつまむ範囲を画面の大きさで決めるため）
+  const clamp01 = (v) => Math.min(1, Math.max(0, v));
   function pxScale() { const r = view.getBoundingClientRect(); return r.width ? view.width / r.width : 1; }
   function drawHandles(lm, W, H, ids) {
     const k = pxScale();
     ids.forEach((i) => {
-      const q = { x: lm[i].x * W, y: lm[i].y * H };
+      const q = { x: clamp01(lm[i].x) * W, y: clamp01(lm[i].y) * H }; // 画面の外と読まれた点は、画面の端に出してつまめるようにする
       ctx.lineWidth = 3 * k;
       ctx.strokeStyle = '#ffd54a';
       ctx.fillStyle = 'rgba(255,213,74,0.25)';
@@ -1742,7 +1743,7 @@
     const q = toCanvas(e), W = view.width, H = view.height, reach = 32 * pxScale();
     let best = null, bestD = reach;
     editIds(editing.m.view).forEach((i) => {
-      const d = Math.hypot(editing.lm[i].x * W - q.x, editing.lm[i].y * H - q.y);
+      const d = Math.hypot(clamp01(editing.lm[i].x) * W - q.x, clamp01(editing.lm[i].y) * H - q.y);
       if (d < bestD) { best = i; bestD = d; }
     });
     if (best === null) return;
