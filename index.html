@@ -84,7 +84,10 @@
   #nudgeBar[hidden]{display:none}
   #nudgeBar span{flex:1 1 100%;font-size:14px;font-weight:bold;color:#2f4f4f}
   #nudgeBar button{flex:1;margin:0;font-size:24px;padding:12px 0;min-height:56px}
-  #tripodTip{margin:8px 0;padding:10px 12px;background:#fff4d6;border-left:6px solid #e0a000;border-radius:6px;font-size:16px;font-weight:bold;line-height:1.6;color:#4a3a00}
+  #tripodTip{margin:4px 0;padding:4px 8px;background:#fff4d6;border-left:4px solid #e0a000;border-radius:6px;font-size:12px;line-height:1.5;color:#4a3a00}
+  #tripodTip summary{cursor:pointer;font-weight:bold;list-style:none}
+  #tripodTip summary::-webkit-details-marker{display:none}
+  #tripodTip div{margin-top:4px;font-size:13px}
   #waitNote{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.5);color:#fff;font-size:20px;font-weight:bold;text-align:center;padding:16px}
   .tools{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
   .tools button{margin:0;flex:1;font-size:14px;padding:10px 6px}
@@ -197,7 +200,7 @@
     </div>
     <div id="stage"><canvas id="view" width="1280" height="720"></canvas><div id="waitNote" hidden>このままお待ちください</div><div id="holdNote" hidden></div></div>
     <div id="nudgeBar" hidden><span id="nudgeName"></span><button type="button" data-nudge="-1,0" aria-label="左へ">←</button><button type="button" data-nudge="0,-1" aria-label="上へ">↑</button><button type="button" data-nudge="0,1" aria-label="下へ">↓</button><button type="button" data-nudge="1,0" aria-label="右へ">→</button></div>
-    <p id="tripodTip" hidden>なるべく三脚を使ってください。<br>・スマホのレンズを床から85cmの高さに<br>・スマホはまっすぐ（画面左下の「スマホ水平」「前後の傾き」が両方OK）<br>・三脚とお客様の立ち位置は、毎回同じ所に<br>・撮影ボタンの後、5秒間はお客様に動かないでもらう<br>・自動で読み取った点は、撮るたびに少しずれます。<u>撮影したら、最後に「点を直す」で肩・骨盤などの点を先生が合わせる</u>のが基本です</p>
+    <details id="tripodTip" hidden><summary>三脚・レンズ85cm・まっすぐ構える／撮影後は「点を直す」で仕上げ（詳しく）</summary><div>・なるべく三脚を使う<br>・スマホのレンズを床から85cmの高さに<br>・スマホはまっすぐ（画面左下の「スマホ水平」「前後の傾き」が両方OK）<br>・三脚とお客様の立ち位置は、毎回同じ所に<br>・撮影ボタンの後、5秒間はお客様に動かないでもらう<br>・自動の点は撮るたびに少しずれます。撮影したら、最後に「点を直す」で肩・骨盤などの点を合わせるのが基本です</div></details>
     <video id="video" playsinline muted></video>
     <p id="status" class="note">「①カメラ開始」を押し、お客様を全身が入るように映してください。</p>
     <div class="actions">
@@ -1872,7 +1875,7 @@
     nb.hidden = !hasSel;
     if (hasSel) document.getElementById('nudgeName').textContent = '選んだ点：' + (/[左右]/.test(POINT_NAMES[editing.sel] || '') ? 'お客様の' : '') + (POINT_NAMES[editing.sel] || '点') + '（矢印で1画素ずつ動きます）';
     document.getElementById('stopCamBtn').hidden = !(source === 'camera' && running);
-    document.getElementById('tripodTip').hidden = !(tv && tiltMatters(currentView) && !isHrv({ view: currentView }));
+    document.getElementById('tripodTip').hidden = !(tv && tiltMatters(currentView) && !isHrv({ view: currentView })) || (source === 'camera' && running); // カメラで映している間は出さない（撮る前だけ）
     const canEdit = !!(frozen && shot && shownRecord && shownRecord.date === shot.date && editIds(shownRecord.m.view).length);
     const v = VIEWS[currentView];
     // 動きの検査の時だけ、カメラ開始の横に出す。カメラで映している間だけ押せる
