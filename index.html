@@ -481,6 +481,14 @@
     if (r > 45) r = 90 - r;
     return r;
   }
+  // スマホの前後の傾き（見下ろす・見上げる構え。度。向きは機種で逆になるため大きさだけ）
+  function phonePitch() {
+    if (source === 'photo') return null;
+    if (!gravity || performance.now() - gravity.t > 1000) return null;
+    const n = Math.hypot(gravity.x, gravity.y, gravity.z);
+    if (!n) return null;
+    return Math.abs(Math.asin(Math.max(-1, Math.min(1, gravity.z / n)))) * 180 / Math.PI;
+  }
   // 本当の水平が、画面の上でどの角度に見えるか（度。＋は右へ下がる）。スマホを縦に構えていなければ null
   function horizonAngle() {
     if (source === 'photo') return null;
@@ -564,7 +572,7 @@
   }
   function holdStep(raw, world, hz) {
     const h = hold, el = performance.now() - h.start;
-    h.frames.push({ lm: raw, world: world, d: hz.d, t: hz.t });
+    h.frames.push({ lm: raw, world: world, d: hz.d, t: hz.t, p: phonePitch() });
     if (h.shots.length < HOLD_SHOTS.length && el >= HOLD_SHOTS[h.shots.length]) h.shots.push({ img: copyCanvas(cleanCanvas), d: hz.d, t: hz.t });
     statusEl.textContent = 'そのまま動かずにお待ちください…あと' + Math.max(1, Math.ceil((HOLD_MS - el) / 1000)) + '秒';
     if (el >= HOLD_MS) h.finish();
@@ -880,6 +888,7 @@
         ? movement([1, 33, 263, 152], W, H, Math.hypot((lm[263].x - lm[33].x) * W, (lm[263].y - lm[33].y) * H)) > 0.1
         : movement(steadyIds(), W, H, torsoOf(lm, W, H)) > 0.07;
       latest.phoneTilt = phoneTilt();
+      latest.phonePitch = phonePitch();
       if (source === 'photo') latest.fromPhoto = true;
       lastRead = { lm: lm, world: world, hz: hz };
       if (hold) holdStep(raw, res.world, hz);
@@ -1294,6 +1303,9 @@
     } else if (tiltMatters(m.view) && m.phoneTilt > 2) {
       c.push('※ スマホが約' + m.phoneTilt.toFixed(1) + '°傾いています。その分だけ角度がずれます。画面左下が「スマホ水平 OK」になるように構えてください。');
     }
+    if (tiltMatters(m.view) && m.phonePitch > 5) {
+      c.push('※ スマホが前後に約' + m.phonePitch.toFixed(0) + '°傾いています（見下ろし・見上げ）。体が少しでも斜めを向くと、肩や骨盤の傾きがずれて写ります。カメラを腰〜みぞおちの高さにし、画面左下が「前後の傾き OK」になるように構えてください。');
+    }
     if (m.spread) {
       const big = rowsOf(m).filter(r => r[3] === '°' && typeof m.spread[r[0]] === 'number').reduce((x, r) => Math.max(x, m.spread[r[0]]), 0);
       if (big >= 1.5) c.push('※ 撮った2秒の間に角度が揺れていました（最大 ±' + big.toFixed(1) + '°）。動かずに、もう一度撮るとより確かです。');
@@ -1528,6 +1540,11 @@
       drawLabel(t <= 1 ? 'スマホ水平 OK' : 'スマホの傾き ' + t.toFixed(1) + '°', { x: 16, y: H - 24 },
         t <= 1 ? '#7dff9a' : t <= 2 ? '#ffd54a' : '#ff6b6b');
     }
+    if (m.phonePitch != null && tiltMatters(m.view)) {
+      const q = m.phonePitch;
+      drawLabel(q <= 5 ? '前後の傾き OK' : '前後の傾き ' + q.toFixed(0) + '°（見下ろし・見上げ）', { x: 16, y: H - 64 - (m.wrongSide ? 40 : 0) },
+        q <= 5 ? '#7dff9a' : q <= 10 ? '#ffd54a' : '#ff6b6b');
+    }
     if (m.wrongSide) drawLabel('向きが逆です', { x: 16, y: H - 64 }, '#ff6b6b');
   }
 
@@ -1641,7 +1658,7 @@
     currentView = base.view; sitting = !!base.sit;
     try {
       const m = computeAt(lm, world, W, H, base.levelled);
-      m.moving = base.moving; m.phoneTilt = base.phoneTilt;
+      m.moving = base.moving; m.phoneTilt = base.phoneTilt; m.phonePitch = base.phonePitch;
       if (base.spread) m.spread = base.spread;
       if (base.fromPhoto) m.fromPhoto = true;
       m.edited = true;
@@ -2140,6 +2157,8 @@
     if (!lm) return false;
     const prev = latest, m = computeAt(lm, world, W, H, d);
     m.moving = prev.moving; m.phoneTilt = typeof t === 'number' ? t : prev.phoneTilt;
+    const pp = source === 'camera' ? midVal(frames.map(f => f.p)) : null;
+    m.phonePitch = typeof pp === 'number' ? Math.round(pp * 10) / 10 : prev.phonePitch;
     if (prev.fromPhoto) m.fromPhoto = true;
     if (precise) m.precise = true;
     if (frames.length) m.spread = spreadOf(frames, W, H);
@@ -2168,7 +2187,8 @@
     if (m.moving) issues.push('動いている最中のようです');
     if (m.turned) issues.push('顔が正面を向いていないようです');
     if (VIEWS[m.view].side ? m.looksSide === false : m.looksSide === true) issues.push('体の向きが、選んだ向きと合っていないようです');
-    if (tiltMatters(m.view) && m.phoneTilt > 2) issues.push('スマホが約' + m.phoneTilt.toFixed(1) + '°傾いています');
+    if (tiltMatters(m.view) && m.phoneTilt > 2 && typeof m.levelled !== 'number') issues.push('スマホが約' + m.phoneTilt.toFixed(1) + '°傾いています');
+    if (tiltMatters(m.view) && m.phonePitch > 10) issues.push('スマホが前後に約' + m.phonePitch.toFixed(0) + '°傾いています（見下ろし・見上げ）。肩や骨盤の傾きがずれて写ります');
     if (issues.length && !confirm(issues.join('。\n') + '。\n\nこのまま記録しますか？')) return;
 
     frozen = true;
