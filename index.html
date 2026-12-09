@@ -78,6 +78,9 @@
   textarea{font-size:16px;padding:8px;width:100%;box-sizing:border-box;border:1px solid #bbb;border-radius:6px;margin-top:4px;font-family:inherit;resize:vertical}
   .memo{color:#2f4f4f}
   #view.editing{touch-action:none;cursor:grab}
+  #holdNote{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(0,0,0,.35);color:#fff;font-size:34px;font-weight:bold;text-align:center;padding:16px;line-height:1.4;text-shadow:0 2px 6px rgba(0,0,0,.8);pointer-events:none}
+  #holdNote b{font-size:64px;color:#ffd54a}
+  #tripodTip{margin:8px 0;padding:10px 12px;background:#fff4d6;border-left:6px solid #e0a000;border-radius:6px;font-size:16px;font-weight:bold;line-height:1.6;color:#4a3a00}
   #waitNote{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.5);color:#fff;font-size:20px;font-weight:bold;text-align:center;padding:16px}
   .tools{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
   .tools button{margin:0;flex:1;font-size:14px;padding:10px 6px}
@@ -188,7 +191,8 @@
       <button id="hrvStop" type="button" class="sub" hidden>やめる</button>
       <p id="hrvDbg" class="note"></p>
     </div>
-    <div id="stage"><canvas id="view" width="1280" height="720"></canvas><div id="waitNote" hidden>このままお待ちください</div></div>
+    <div id="stage"><canvas id="view" width="1280" height="720"></canvas><div id="waitNote" hidden>このままお待ちください</div><div id="holdNote" hidden></div></div>
+    <p id="tripodTip" hidden>なるべく三脚を使ってください。<br>・スマホのレンズを床から85cmの高さに<br>・スマホはまっすぐ（画面左下の「スマホ水平」「前後の傾き」が両方OK）<br>・三脚とお客様の立ち位置は、毎回同じ所に<br>・撮影ボタンの後、5秒間はお客様に動かないでもらう</p>
     <video id="video" playsinline muted></video>
     <p id="status" class="note">「①カメラ開始」を押し、お客様を全身が入るように映してください。</p>
     <div class="actions">
@@ -202,6 +206,7 @@
       <button id="resumeBtn" type="button" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.5-5.8"/><path d="M20 3v5h-5"/></svg><span>もう一度
 映す</span></button>
     </div>
+    <button id="stopCamBtn" type="button" class="sub" hidden style="width:100%">カメラを終了</button>
     <div class="tools">
       <button id="ghostBtn" type="button" class="sub" hidden>前回を重ねる：うすく</button>
       <p id="ghostNote" class="note" hidden>大きさと位置は、撮った後に自動でそろいます。前回の写真に合わせるのは、<b>体の向き</b>と<b>スマホの高さ・角度</b>です。</p>
@@ -304,6 +309,13 @@
   const video = document.getElementById('video');
   const statusEl = document.getElementById('status');
   const startBtn = document.getElementById('startBtn');
+  document.getElementById('stopCamBtn').addEventListener('click', () => {
+    if (sweep) return; // 動きを測っている最中は「やめる」で止める
+    stopCamera();
+    if (!frozen) shootBtn.disabled = true;
+    showTools();
+    statusEl.textContent = 'カメラを終了しました。もう一度撮る時は「①カメラ開始」を押してください。';
+  });
   const shootBtn = document.getElementById('shootBtn');
   const resumeBtn = document.getElementById('resumeBtn');
   const nameEl = document.getElementById('name');
@@ -558,14 +570,17 @@
     return m;
   }
 
-  // ---- 撮る時に2秒止まってもらい、その間の読み取りをまとめる（姿勢・顔。動きの検査は「動きを測る」で別に測る） ----
-  // 動画は残さない。2秒の間に3こまを写し取り、精密な読み取りの部品で読み直して真ん中の値を使う
-  const HOLD_MS = 2000, HOLD_SHOTS = [300, 1100, 1900];
+  // ---- 撮る時に5秒止まってもらい、その間の読み取りをまとめる（姿勢・顔。動きの検査は「動きを測る」で別に測る） ----
+  // 動画は残さない。5秒の間に5こまを写し取り、精密な読み取りの部品で読み直して真ん中の値を使う
+  const HOLD_MS = 5000, HOLD_SHOTS = [500, 1500, 2500, 3500, 4500];
+  const holdNote = document.getElementById('holdNote');
   let hold = null;
   function holdStill() {
     return new Promise((done) => {
       const h = { frames: [], shots: [], start: performance.now() };
-      h.finish = () => { if (hold !== h) return; hold = null; clearTimeout(h.timer); done(h); };
+      h.finish = () => { if (hold !== h) return; hold = null; clearTimeout(h.timer); holdNote.hidden = true; done(h); };
+      holdNote.innerHTML = '動かないでください<br><b>' + Math.ceil(HOLD_MS / 1000) + '</b>';
+      holdNote.hidden = false;
       h.timer = setTimeout(h.finish, HOLD_MS + 2500); // 読み取れぬまま待ち続けないように
       hold = h;
     });
@@ -574,7 +589,9 @@
     const h = hold, el = performance.now() - h.start;
     h.frames.push({ lm: raw, world: world, d: hz.d, t: hz.t, p: phonePitch() });
     if (h.shots.length < HOLD_SHOTS.length && el >= HOLD_SHOTS[h.shots.length]) h.shots.push({ img: copyCanvas(cleanCanvas), d: hz.d, t: hz.t });
-    statusEl.textContent = 'そのまま動かずにお待ちください…あと' + Math.max(1, Math.ceil((HOLD_MS - el) / 1000)) + '秒';
+    const left = Math.max(1, Math.ceil((HOLD_MS - el) / 1000));
+    statusEl.textContent = 'そのまま動かずにお待ちください…あと' + left + '秒';
+    holdNote.innerHTML = '動かないでください<br><b>' + left + '</b>';
     if (el >= HOLD_MS) h.finish();
   }
   const POSE_HEAVY = 'pose_landmarker/pose_landmarker_heavy/float16/1/pose_landmarker_heavy.task';
@@ -593,7 +610,7 @@
     imgs.forEach(c => { const r = t.detect(c); if (r.landmarks && r.landmarks[0]) out.push(r.landmarks[0]); });
     return out.length ? medianOf(out) : null;
   }
-  // 2秒の間の揺れ（項目ごとの標準偏差）
+  // 5秒の間の揺れ（項目ごとの標準偏差）
   function spreadOf(frames, W, H) {
     const vals = {};
     frames.forEach(f => {
@@ -611,6 +628,22 @@
       sd[k] = Math.round(Math.sqrt(a.reduce((x, y) => x + (y - mu) ** 2, 0) / (a.length - 1)) * 100) / 100;
     });
     return sd;
+  }
+  // 5秒の間のふらつき：頭（鼻）と腰の中心が、左右（横向きは前後）にどれだけ動いたか。胴の長さに対する％
+  function swayOf(frames, W, H) {
+    if (frames.length < 10) return null;
+    const pts = frames.map(f => {
+      const l = f.lm, X = (i) => l[i].x * W, Y = (i) => l[i].y * H;
+      const hx = (X(23) + X(24)) / 2, hy = (Y(23) + Y(24)) / 2, sx = (X(11) + X(12)) / 2, sy = (Y(11) + Y(12)) / 2;
+      return { head: X(0), hip: hx, torso: Math.hypot(sx - hx, sy - hy) };
+    });
+    const torso = median(pts.map(q => q.torso)) || 1;
+    // こま毎の点の揺れを除くため、前後5こまでならしてから幅を測る
+    const range = (k) => {
+      const a = pts.map(q => q[k]), sm = a.map((_, i) => median(a.slice(Math.max(0, i - 2), i + 3)));
+      return Math.round((Math.max.apply(null, sm) - Math.min.apply(null, sm)) / torso * 1000) / 10;
+    };
+    return { head: range('head'), hip: range('hip'), sec: HOLD_MS / 1000 };
   }
   const midVal = (a) => { const b = a.filter(x => typeof x === 'number'); return b.length ? median(b) : null; };
 
@@ -779,6 +812,8 @@
   }
   function stopCamera() {
     running = false;
+    if (hold) hold.finish();
+    const sb = document.getElementById('stopCamBtn'); if (sb) sb.hidden = true;
     const s = video.srcObject;
     if (s) s.getTracks().forEach(t => t.stop());
     video.srcObject = null;
@@ -1308,9 +1343,10 @@
     }
     if (m.spread) {
       const big = rowsOf(m).filter(r => r[3] === '°' && typeof m.spread[r[0]] === 'number').reduce((x, r) => Math.max(x, m.spread[r[0]]), 0);
-      if (big >= 1.5) c.push('※ 撮った2秒の間に角度が揺れていました（最大 ±' + big.toFixed(1) + '°）。動かずに、もう一度撮るとより確かです。');
+      if (big >= 1.5) c.push('※ 撮った5秒の間に角度が揺れていました（最大 ±' + big.toFixed(1) + '°）。動かずに、もう一度撮るとより確かです。');
     }
     if (m.precise) c.push('※ 精密な読み取りで確かめた数値です。');
+    if (m.sway) c.push('「ふらつき」は、撮影の' + m.sway.sec + '秒間に頭と腰が' + ((VIEWS[m.view] || {}).side ? '前後' : '左右') + 'に動いた幅です（小さいほど安定）。施術の前後で比べる目安にしてください。');
     return c;
   }
 
@@ -1391,7 +1427,13 @@
   // 数値はどれも「画面の右が下がると＋」で記録している。表ではお客様の左右に読み替えて書く
   function rowsOf(m) {
     if (m.rows) return m.rows;
-    return baseRows(m).concat(m.beauty && m.beauty.rows ? m.beauty.rows : []);
+    return baseRows(m).concat(m.beauty && m.beauty.rows ? m.beauty.rows : [], swayRows(m));
+  }
+  function swayRows(m) {
+    if (!m.sway) return [];
+    const dir = (VIEWS[viewOf(m)] || {}).side ? '前後' : '左右';
+    return [['頭のふらつき（' + m.sway.sec + '秒・' + dir + '・胴の長さ比）', m.sway.head, 1, '％'],
+      ['腰のふらつき（' + m.sway.sec + '秒・' + dir + '・胴の長さ比）', m.sway.hip, 1, '％']];
   }
   function baseRows(m) {
     const view = viewOf(m);
@@ -1660,6 +1702,7 @@
       const m = computeAt(lm, world, W, H, base.levelled);
       m.moving = base.moving; m.phoneTilt = base.phoneTilt; m.phonePitch = base.phonePitch;
       if (base.spread) m.spread = base.spread;
+      if (base.sway) m.sway = base.sway;
       if (base.fromPhoto) m.fromPhoto = true;
       m.edited = true;
       return m;
@@ -1771,6 +1814,9 @@
 
   // 撮影の下のボタン（重ね・手直し）と、お客様に渡す画像のボタンの出し入れ
   function showTools() {
+    const tv = VIEWS[currentView];
+    document.getElementById('stopCamBtn').hidden = !(source === 'camera' && running);
+    document.getElementById('tripodTip').hidden = !(tv && tiltMatters(currentView) && !isHrv({ view: currentView }));
     const canEdit = !!(frozen && shot && shownRecord && shownRecord.date === shot.date && editIds(shownRecord.m.view).length);
     const v = VIEWS[currentView];
     // 動きの検査の時だけ、カメラ開始の横に出す。カメラで映している間だけ押せる
@@ -2132,7 +2178,7 @@
     showTools();
   });
 
-  // 2秒止まってもらい（カメラの時）、精密な部品で読み直して、latest・lastRead・写真を差し替える
+  // 5秒止まってもらい（カメラの時）、精密な部品で読み直して、latest・lastRead・写真を差し替える
   async function steadyShot() {
     const W = view.width, H = view.height, face = !!VIEWS[currentView].face;
     let frames = [], shots = [];
@@ -2142,7 +2188,7 @@
       shootBtn.disabled = frozen || !running;
       if (!running || frozen) return false;
       frames = h.frames; shots = h.shots;
-      if (frames.length < 5) { statusEl.textContent = '2秒の間に体が読み取れませんでした。映し直してから撮影してください。'; return false; }
+      if (frames.length < 5) { statusEl.textContent = '5秒の間に体が読み取れませんでした。映し直してから撮影してください。'; return false; }
     } else {
       shots = [{ img: copyCanvas(cleanCanvas), d: null, t: null }];
     }
@@ -2162,6 +2208,7 @@
     if (prev.fromPhoto) m.fromPhoto = true;
     if (precise) m.precise = true;
     if (frames.length) m.spread = spreadOf(frames, W, H);
+    if (frames.length && !face) { const sw = swayOf(frames, W, H); if (sw) m.sway = sw; }
     latest = m;
     lastRead = { lm: lm, world: world, hz: { d: d, t: typeof t === 'number' ? t : (lastRead && lastRead.hz.t) } };
     const last = shots[shots.length - 1];
