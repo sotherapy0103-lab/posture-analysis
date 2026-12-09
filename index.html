@@ -50,6 +50,13 @@
   .photos{display:flex;gap:8px;margin-bottom:8px;align-items:flex-start}
   .photos figure{margin:0;flex:1;min-width:0;text-align:center;font-size:12px;color:#555}
   .photos img{width:100%;border-radius:6px;display:block}
+  .aligned{margin:6px 0 10px}
+  .aligned canvas{width:100%;border-radius:6px;display:block;margin:6px 0}
+  .aligned input[type=range]{width:100%}
+  .aligned video{width:100%;border-radius:6px;display:block;margin:6px 0;background:#000}
+  .aligned .seg{display:flex;gap:6px}
+  .aligned .seg button{flex:1;margin:0;padding:8px 4px;background:#e7eef0;color:#234}
+  .aligned .seg button.on{background:#1b6f74;color:#fff}
   #motions button{flex:1 0 45%}#motions small{display:block;font-size:11px;opacity:.75;margin-top:2px}
   [hidden]{display:none !important}
   button svg{width:1.35em;height:1.35em;vertical-align:-.32em;margin-right:6px}
@@ -179,6 +186,7 @@
     </div>
     <div class="tools">
       <button id="ghostBtn" type="button" class="sub" hidden>前回を重ねる：うすく</button>
+      <p id="ghostNote" class="note" hidden>大きさと位置は、撮った後に自動でそろいます。前回の写真に合わせるのは、<b>体の向き</b>と<b>スマホの高さ・角度</b>です。</p>
       <button id="editBtn" type="button" class="sub" hidden>点を直す</button>
       <button id="editDone" type="button" hidden>直し終える</button>
       <button id="editCancel" type="button" class="sub" hidden>やめる</button>
@@ -1389,7 +1397,7 @@
     ctx.drawImage(ghostTint || ghostImg, 0, 0, W, H);
     ctx.globalAlpha = 1;
     // 何が重なっているかの印（画面の右上）
-    const text = '水色＝前回の写真（立ち位置合わせ用）';
+    const text = '水色＝前回の写真（体の向き・スマホの高さ合わせ用）';
     ctx.font = 'bold 24px "Yu Gothic UI", Meiryo, sans-serif';
     const w = ctx.measureText(text).width;
     ctx.fillStyle = 'rgba(0,0,0,0.55)';
@@ -1511,6 +1519,7 @@
       rec.m = m;
       rec.comments = makeComments(m, list, new Date(rec.date));
       rec.thumb = thumb;
+      rec.al = alignPts(editing.lm, !!(VIEWS[viewOf(m)] || {}).face);
       await putList(shot.name, list);
     } catch (e) {
       alert('直した内容を保存できませんでした（' + e.message + '）。');
@@ -1552,6 +1561,7 @@
     label(sweepBtn, sweep ? 'やめる' : '②動きを\n測る');
     ghostBtn.hidden = !(source === 'camera' && running && !frozen && ghostImg);
     ghostBtn.textContent = '前回を重ねる：' + GHOST[ghostLevel].t;
+    document.getElementById('ghostNote').hidden = ghostBtn.hidden || !GHOST[ghostLevel].a;
     editBtn.hidden = !canEdit || !!editing;
     editDone.hidden = editCancel.hidden = !editing;
     shareBtn.hidden = !shownRecord || !!editing;
@@ -1710,12 +1720,13 @@
     const read = lastRead, img = copyCanvas(cleanCanvas);
     paint(img, read.lm, m, { ghost: false, d: read.hz.d, t: read.hz.t });
     const thumb = thumbnail();
-    const ghost = smallJpeg(img, 480, 0.6); // 次回に重ねるための、線のない小さな写真
+    const ghost = smallJpeg(img, 720, 0.7); // 次回に重ねる・前後を並べるための、線のない写真
 
     let list, record;
     try {
       list = await getList(name);
-      record = { date: when.toISOString(), saved: new Date().toISOString(), m: m, comments: makeComments(m, list, when), thumb: thumb, ghost: ghost };
+      record = { date: when.toISOString(), saved: new Date().toISOString(), m: m, comments: makeComments(m, list, when), thumb: thumb, ghost: ghost,
+        al: alignPts(read.lm, !!VIEWS[currentView].face) };
       const memo = memoEl.value.trim();
       if (memo) record.memo = memo;
       if (pendingSeries && pendingSeries.m === m) { const s = Object.assign({}, pendingSeries); delete s.m; record.series = s; }
@@ -1821,6 +1832,238 @@
       String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
   }
 
+  // ---- 前後の写真を自動でそろえる ----
+  // 大きさと位置だけをそろえる。傾きは姿勢の違いそのものなので回さない
+  const ALIGN_POSE = [0, 7, 8, 11, 12, 23, 24, 25, 26, 27, 28]; // 鼻・耳・肩・腰・膝・足首（腕は動きの検査で動くので使わない）
+  const ALIGN_FACE = [10, 152, 33, 263, 133, 362, 1, 234, 454, 61, 291]; // 額・あご先・目尻目頭・鼻先・頬の端・口の端
+  function alignPts(lm, face) {
+    if (!lm) return null;
+    return (face ? ALIGN_FACE : ALIGN_POSE).map(i => lm[i]
+      ? [+lm[i].x.toFixed(4), +lm[i].y.toFixed(4), face || lm[i].visibility == null ? 1 : +lm[i].visibility.toFixed(2)] : null); // 顔の点は見え具合を持たない（0が入る）
+  }
+  const isFaceRec = (r) => !!(VIEWS[viewOf(r.m)] || {}).face;
+  // 点を残していない前の記録は、残した写真から読み直す（画面の読み取りとは別の部品で）
+  const rawTasks = {};
+  function rawTask(face) {
+    const k = face ? 'face' : 'pose';
+    if (!rawTasks[k]) {
+      rawTasks[k] = loadBase().then(({ v, files }) => v[face ? 'FaceLandmarker' : 'PoseLandmarker'].createFromOptions(files, Object.assign(
+        { baseOptions: { modelAssetPath: MODELS + (face ? FACE_MODEL : POSE_MODEL) }, runningMode: 'IMAGE' }, face ? { numFaces: 1 } : { numPoses: 1 })))
+        .catch((e) => { delete rawTasks[k]; throw e; });
+    }
+    return rawTasks[k];
+  }
+  const alignCache = new Map();
+  async function alignOf(rec, img) {
+    if (rec.al) return rec.al;
+    const key = rec.date + '|' + rec.saved;
+    if (alignCache.has(key)) return alignCache.get(key);
+    const face = isFaceRec(rec);
+    let al = null;
+    waiting(true);
+    try {
+      const r = (await rawTask(face)).detect(img);
+      al = alignPts(face ? r.faceLandmarks && r.faceLandmarks[0] : r.landmarks && r.landmarks[0], face);
+    } catch (e) { al = null; } finally { waiting(false); }
+    alignCache.set(key, al);
+    return al;
+  }
+  // 前の写真(a)の点を、後の写真(b)に重ねる倍率と移動。ずれの大きい点は一度だけ外して計り直す
+  function fitScale(pa, pb, wa, ha, wb, hb) {
+    let P = [], Q = [];
+    pa.forEach((p, i) => { const q = pb[i]; if (p && q && p[2] > 0.5 && q[2] > 0.5) { P.push([p[0] * wa, p[1] * ha]); Q.push([q[0] * wb, q[1] * hb]); } });
+    const solve = () => {
+      if (P.length < 3) return null;
+      const mean = (A) => [A.reduce((s, a) => s + a[0], 0) / A.length, A.reduce((s, a) => s + a[1], 0) / A.length];
+      const pm = mean(P), qm = mean(Q);
+      let num = 0, den = 0;
+      P.forEach((p, i) => { const dx = p[0] - pm[0], dy = p[1] - pm[1]; num += dx * (Q[i][0] - qm[0]) + dy * (Q[i][1] - qm[1]); den += dx * dx + dy * dy; });
+      if (!(den > 0)) return null;
+      const s = num / den;
+      return s > 0.2 && s < 5 ? { s: s, tx: qm[0] - s * pm[0], ty: qm[1] - s * pm[1] } : null;
+    };
+    let f = solve();
+    if (!f) return null;
+    const err = P.map((p, i) => Math.hypot(p[0] * f.s + f.tx - Q[i][0], p[1] * f.s + f.ty - Q[i][1]));
+    const med = err.slice().sort((x, y) => x - y)[Math.floor(err.length / 2)];
+    const keep = err.map(e => e <= Math.max(2.5 * med, 4));
+    if (keep.some(k => !k) && keep.filter(Boolean).length >= 3) {
+      P = P.filter((_, i) => keep[i]); Q = Q.filter((_, i) => keep[i]);
+      f = solve() || f;
+    }
+    f.P = P; f.Q = Q;
+    return f;
+  }
+  // そろえた前後の二枚（同じ大きさの切り抜き）を作る
+  async function alignedPair(before, after) {
+    const [ia, ib] = await Promise.all([loadImage(before.ghost), loadImage(after.ghost)]);
+    const [pa, pb] = await Promise.all([alignOf(before, ia), alignOf(after, ib)]);
+    if (!pa || !pb) return null;
+    const f = fitScale(pa, pb, ia.width, ia.height, ib.width, ib.height);
+    if (!f) return null;
+    const face = isFaceRec(after);
+    const xs = [], ys = [];
+    f.Q.forEach(q => { xs.push(q[0]); ys.push(q[1]); });
+    f.P.forEach(p => { xs.push(p[0] * f.s + f.tx); ys.push(p[1] * f.s + f.ty); });
+    let x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const w = x1 - x0, h = y1 - y0, pad = face ? 0.45 : 0.18;
+    const px = face ? Math.max(w, h * 0.35) * pad : Math.max(w * 0.35, h * 0.18); // 体は腕の分も左右に空ける
+    x0 -= px; x1 += px;
+    y0 -= h * (face ? 0.7 : pad + 0.2); y1 += h * (face ? 0.55 : 0.08); // 顔は頭の上と首まで入れる
+    x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(ib.width, x1); y1 = Math.min(ib.height, y1);
+    const k = Math.min(3, 900 / (y1 - y0));
+    const make = (img, t) => {
+      const c = document.createElement('canvas');
+      c.width = Math.round((x1 - x0) * k); c.height = Math.round((y1 - y0) * k);
+      const g = c.getContext('2d');
+      g.fillStyle = '#2a2f35'; g.fillRect(0, 0, c.width, c.height);
+      g.setTransform(t.s * k, 0, 0, t.s * k, (t.tx - x0) * k, (t.ty - y0) * k);
+      g.drawImage(img, 0, 0);
+      return c;
+    };
+    return { a: make(ia, f), b: make(ib, { s: 1, tx: 0, ty: 0 }), s: f.s, n: f.P.length };
+  }
+  // 比べの欄に、そろえた前後を出す（並べる・重ねる・線で分ける）
+  let alignTurn = 0;
+  async function showAligned(box, before, after) {
+    const turn = ++alignTurn;
+    box.innerHTML = '<p class="note">前後の写真を自動でそろえています…</p>';
+    let pair = null;
+    try { pair = await alignedPair(before, after); } catch (e) { pair = null; }
+    if (turn !== alignTurn || !box.isConnected) return;
+    if (!pair) { box.innerHTML = '<p class="note">前後の写真を自動でそろえられませんでした（体や顔の点が読めない写真です）。</p>'; return; }
+    box.innerHTML = '<div class="seg"><button type="button" data-am="side">並べる</button><button type="button" data-am="fade">重ねる</button>' +
+      '<button type="button" data-am="wipe">線で分ける</button></div><canvas></canvas>' +
+      '<input type="range" min="0" max="100" value="50" aria-label="前と後の割合">' +
+      '<p class="note">自動で大きさと位置をそろえました。傾きは姿勢の違いそのものなので、回してそろえてはいません。撮る距離や立ち位置が大きく違うと、そろいきらないことがあります。</p>' +
+      '<button type="button" data-asend disabled>この前後の画像を送る・保存する</button>' +
+      '<button type="button" data-avideo class="sub">前後の動画を作る（約5秒）</button>' +
+      '<video data-avid controls playsinline muted loop hidden></video>' +
+      '<p class="note" data-avnote></p>' +
+      '<button type="button" data-avsend hidden>この動画を送る・保存する</button>';
+    const cv = box.querySelector('canvas'), range = box.querySelector('input'), send = box.querySelector('[data-asend]');
+    let mode = 'side', file = null, fileTurn = 0;
+    const label = (g, text, x, y) => {
+      const fs = Math.min(pair.b.height * 0.05, pair.b.width * 0.07);
+      g.font = 'bold ' + Math.round(fs) + 'px "Yu Gothic UI", Meiryo, sans-serif';
+      const w = g.measureText(text).width, hh = fs * 1.4;
+      g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(x, y, w + hh * 0.5, hh);
+      g.fillStyle = '#fff'; g.fillText(text, x + hh * 0.25, y + hh * 0.75);
+    };
+    const tagA = '前 ' + dayText(before.date), tagB = '後 ' + dayText(after.date);
+    function paintAligned() {
+      range.hidden = mode === 'side';
+      const gap = Math.round(pair.b.width * 0.03);
+      cv.width = mode === 'side' ? pair.a.width * 2 + gap : pair.b.width; cv.height = pair.b.height;
+      compose(cv.getContext('2d'), mode, Number(range.value) / 100);
+      box.querySelectorAll('[data-am]').forEach(b => b.classList.toggle('on', b.dataset.am === mode));
+    }
+    // 一枚を描く（画面・送る画像・動画のこま、どれも同じ描き方）
+    function compose(g, mode, v) {
+      const A = pair.a, B = pair.b, gap = Math.round(B.width * 0.03);
+      g.fillStyle = '#fff'; g.fillRect(0, 0, g.canvas.width, g.canvas.height);
+      const m = B.height * 0.02;
+      if (mode === 'side') {
+        g.drawImage(A, 0, 0); g.drawImage(B, A.width + gap, 0);
+        label(g, tagA, m, m); label(g, tagB, A.width + gap + m, m);
+      } else if (mode === 'fade') {
+        g.drawImage(A, 0, 0); g.globalAlpha = v; g.drawImage(B, 0, 0); g.globalAlpha = 1;
+        label(g, (v < 0.5 ? tagA : tagB) + '（' + Math.round(v * 100) + '％後）', m, m);
+      } else {
+        const x = Math.round(B.width * v);
+        g.drawImage(A, 0, 0);
+        g.save(); g.beginPath(); g.rect(x, 0, B.width - x, B.height); g.clip(); g.drawImage(B, 0, 0); g.restore();
+        g.fillStyle = '#fff'; g.fillRect(x - 2, 0, 4, B.height);
+        label(g, '← 前', m, m); const fs = Math.min(B.height * 0.05, B.width * 0.07);
+        g.font = 'bold ' + Math.round(fs) + 'px "Yu Gothic UI", Meiryo, sans-serif';
+        label(g, '後 →', B.width - m - g.measureText('後 →').width - fs * 0.7, m);
+      }
+    }
+    // 送る画面はボタンを押したその場で開くため、画像のファイルは先に作っておく
+    function prepareFile() {
+      const t = ++fileTurn;
+      send.disabled = true;
+      cv.toBlob((blob) => {
+        if (t !== fileTurn || !blob) return;
+        const d = new Date(after.date);
+        file = new File([blob], '前後_' + d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0') + '.jpg', { type: 'image/jpeg' });
+        send.disabled = false;
+      }, 'image/jpeg', 0.9);
+    }
+    box.querySelectorAll('[data-am]').forEach(b => b.addEventListener('click', () => { mode = b.dataset.am; paintAligned(); prepareFile(); }));
+    range.addEventListener('input', paintAligned);
+    range.addEventListener('change', prepareFile);
+    send.addEventListener('click', () => {
+      if (!file) return;
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { navigator.share({ files: [file] }).catch(() => {}); return; }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    });
+    // ---- 前後の動画（前を見せる→入れ替わる→後を見せる）。端末の中で作り、外へは出さない ----
+    const vidBtn = box.querySelector('[data-avideo]'), vid = box.querySelector('[data-avid]');
+    const vidNote = box.querySelector('[data-avnote]'), vidSend = box.querySelector('[data-avsend]');
+    let vidFile = null;
+    const ease = (x) => x < 0 ? 0 : x > 1 ? 1 : x * x * (3 - 2 * x);
+    async function makeVideo(how) {
+      const types = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'];
+      const type = window.MediaRecorder && types.find(t => MediaRecorder.isTypeSupported(t));
+      const c = document.createElement('canvas');
+      if (!type || !c.captureStream) throw new Error('この端末のブラウザは動画を作れません');
+      c.width = pair.b.width & ~1; c.height = pair.b.height & ~1; // 動画は縦横とも偶数にする
+      const g = c.getContext('2d');
+      const rec = new MediaRecorder(c.captureStream(30), { mimeType: type, videoBitsPerSecond: 4000000 });
+      const chunks = [];
+      rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+      const stopped = new Promise(r => { rec.onstop = r; });
+      const HOLD_A = 1200, MOVE = 1800, HOLD_B = 2000, END = HOLD_A + MOVE + HOLD_B;
+      compose(g, how, 0);
+      rec.start(250);
+      const t0 = performance.now();
+      await new Promise((done) => {
+        const step = () => {
+          const t = performance.now() - t0;
+          compose(g, how, ease((t - HOLD_A) / MOVE));
+          vidNote.textContent = '動画を作っています… あと' + Math.max(0, Math.ceil((END - t) / 1000)) + '秒（この画面のままお待ちください）';
+          if (t < END) requestAnimationFrame(step); else done();
+        };
+        requestAnimationFrame(step);
+      });
+      rec.stop();
+      await stopped;
+      return new Blob(chunks, { type: type.split(';')[0] });
+    }
+    vidBtn.addEventListener('click', async () => {
+      vidBtn.disabled = true; vidSend.hidden = true; vid.hidden = true; vidFile = null;
+      try {
+        const how = mode === 'wipe' ? 'wipe' : 'fade';
+        const blob = await makeVideo(how);
+        if (!blob.size) throw new Error('動画が空でした');
+        const d = new Date(after.date), ext = blob.type.includes('mp4') ? '.mp4' : '.webm';
+        vidFile = new File([blob], '前後_' + d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0') + ext, { type: blob.type });
+        if (vid.src.startsWith('blob:')) URL.revokeObjectURL(vid.src);
+        vid.src = URL.createObjectURL(blob);
+        vid.hidden = false; vidSend.hidden = false;
+        vid.play().catch(() => {});
+        vidNote.textContent = (how === 'wipe' ? '線が動いて入れ替わる' : 'じわっと入れ替わる') + '動画を作りました。上の「重ねる」「線で分ける」で、動画の入れ替わり方を選べます。';
+      } catch (e) {
+        vidNote.textContent = '動画を作れませんでした（' + e.message + '）。';
+      } finally {
+        vidBtn.disabled = false;
+      }
+    });
+    vidSend.addEventListener('click', () => {
+      if (!vidFile) return;
+      if (navigator.canShare && navigator.canShare({ files: [vidFile] })) { navigator.share({ files: [vidFile] }).catch(() => {}); return; }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(vidFile); a.download = vidFile.name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    });
+
+    paintAligned();
+    prepareFile();
+  }
+
   // 比べる二枚を選べる。cur を指定すると、その一枚と一つ前を最初に並べる
   function renderCompare(list, cur) {
     const group = list.filter(r => groupOf(r.m) === groupOf(cur.m));
@@ -1847,8 +2090,10 @@
       const photo = (r, title) => '<figure><img src="' + escapeHtml(r.thumb) + '" alt="' + title + '"><figcaption>' +
         title + '<br>' + fmtDate(r.date) + (r.memo ? '<br><span class="memo">✎ ' + escapeHtml(r.memo) + '</span>' : '') + '</figcaption></figure>';
       const old = rowsOf(before.m);
+      const canAlign = !isHrv(after.m) && before.ghost && after.ghost;
       compareEl.innerHTML = html +
         '<div class="photos">' + photo(before, '前') + photo(after, '後') + '</div>' +
+        (canAlign ? '<div class="aligned" data-align></div>' : '') +
         '<table><tr><th>' + escapeHtml(viewLabel(after.m)) + '</th><th>前</th><th>後</th></tr>' +
         rowsOf(after.m).map((r) => {
           const o = sameRow(old, r);
@@ -1859,6 +2104,8 @@
         }).join('') +
         '</table><p class="note">' + (isHrv(after.m) ? '※ 時間帯・食事・眠り・測る前の過ごし方でも数値が動くため、同じ条件で測ると比べやすくなります。' : '※ 撮る距離や立ち位置が違うと数値が動くため、同じ条件で撮ると比べやすくなります。') + '</p>';
       bind();
+      const box = compareEl.querySelector('[data-align]');
+      if (box) showAligned(box, before, after);
     }
 
     function bind() {
