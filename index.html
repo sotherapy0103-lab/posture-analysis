@@ -2523,21 +2523,48 @@
     const k = Math.min(3, 900 / (y1 - y0));
     const W = Math.round((x1 - x0) * k), H = Math.round((y1 - y0) * k);
     // adj＝指で合わせた分（ds＝倍率、dx・dy＝画面の幅・高さに対するずらし）。画面の真ん中を中心に大きさを変える
-    const draw = (c, img, t, adj) => {
+    const draw = (c, img, t, adj, rec) => {
       const g = c.getContext('2d');
       g.setTransform(1, 0, 0, 1, 0, 0);
       g.fillStyle = '#2a2f35'; g.fillRect(0, 0, W, H);
       const ds = adj ? adj.ds : 1, ox = adj ? adj.dx * W : 0, oy = adj ? adj.dy * H : 0;
-      g.setTransform(t.s * k * ds, 0, 0, t.s * k * ds, W / 2 + ds * ((t.tx - x0) * k - W / 2) + ox, H / 2 + ds * ((t.ty - y0) * k - H / 2) + oy);
+      const sc = t.s * k * ds, ex = W / 2 + ds * ((t.tx - x0) * k - W / 2) + ox, ey = H / 2 + ds * ((t.ty - y0) * k - H / 2) + oy;
+      g.setTransform(sc, 0, 0, sc, ex, ey);
       g.drawImage(img, 0, 0);
       g.setTransform(1, 0, 0, 1, 0, 0);
+      if (pair.lines) tiltLines(g, rec, (p) => ({ x: p[0] * img.width * sc + ex, y: p[1] * img.height * sc + ey }), H);
     };
     const canvas = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; };
-    const pair = { a: canvas(), b: canvas(), s: f.s, n: f.P.length, adj: { ds: 1, dx: 0, dy: 0 } };
-    draw(pair.b, ib, { s: 1, tx: 0, ty: 0 });
-    pair.redrawA = () => draw(pair.a, ia, f, pair.adj);
-    pair.redrawA();
+    const pair = { a: canvas(), b: canvas(), s: f.s, n: f.P.length, adj: { ds: 1, dx: 0, dy: 0 }, lines: true };
+    pair.redrawB = () => draw(pair.b, ib, { s: 1, tx: 0, ty: 0 }, null, after);
+    pair.redrawA = () => draw(pair.a, ia, f, pair.adj, before);
+    pair.redrawB(); pair.redrawA();
     return pair;
+  }
+  // そろえた写真に、記録した点（手で直した点）から肩と骨盤の線と角度を描く。正面・後ろの姿勢だけ
+  function tiltLines(g, rec, at, H) {
+    const m = rec && rec.m, al = rec && rec.al;
+    if (!m || !al || !crestView(m.view) || typeof m.shoulderTilt !== 'number' || typeof m.hipTilt !== 'number') return;
+    const P = (i) => al[ALIGN_POSE.indexOf(i)];
+    const ls = P(11), rs = P(12), lh = P(23), rh = P(24);
+    if (!ls || !rs || !lh || !rh) return;
+    const ox = CREST * ((ls[0] + rs[0]) / 2 - (lh[0] + rh[0]) / 2), oy = CREST * ((ls[1] + rs[1]) / 2 - (lh[1] + rh[1]) / 2);
+    const A = at(ls), B = at(rs), C = at([lh[0] + ox, lh[1] + oy]), D = at([rh[0] + ox, rh[1] + oy]);
+    const lw = Math.max(2, H * 0.006), fs = Math.round(Math.max(14, H * 0.034));
+    const side = (t) => deg(Math.abs(t)) + '°' + (Math.abs(t) >= 0.5 ? ' ' + lowSide(t, m.view) + '下がり' : '');
+    const one = (p, q, color, text, dy) => {
+      g.strokeStyle = color; g.lineWidth = lw; g.lineCap = 'round';
+      g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(q.x, q.y); g.stroke();
+      g.fillStyle = color;
+      [p, q].forEach(z => { g.beginPath(); g.arc(z.x, z.y, lw * 1.6, 0, Math.PI * 2); g.fill(); });
+      g.font = 'bold ' + fs + 'px "Yu Gothic UI", Meiryo, sans-serif'; g.textAlign = 'center';
+      const x = (p.x + q.x) / 2, y = (p.y + q.y) / 2 + dy;
+      g.lineWidth = fs * 0.22; g.strokeStyle = 'rgba(0,0,0,0.8)'; g.strokeText(text, x, y);
+      g.fillStyle = color; g.fillText(text, x, y);
+      g.textAlign = 'left';
+    };
+    one(A, B, '#00e5a8', '肩 ' + side(m.shoulderTilt), -fs * 0.6);
+    one(C, D, '#ffb020', '骨盤 ' + side(m.hipTilt), fs * 1.2);
   }
   // 指で合わせた分は、前後の組ごとにこの端末に覚えておく
   const ADJ_KEY = 'posture-align-adj';
@@ -2568,6 +2595,7 @@
     box.innerHTML = '<div class="seg"><button type="button" data-am="side">並べる</button><button type="button" data-am="fade">重ねる</button>' +
       '<button type="button" data-am="wipe">線で分ける</button></div><canvas></canvas>' +
       '<input type="range" min="0" max="100" value="50" aria-label="前と後の割合">' +
+      '<button type="button" data-aline class="sub">角度の線を消す</button>' +
       '<button type="button" data-afit class="sub">指で微調整する</button>' +
       '<div data-afitbar hidden><p class="note"><b>前の写真を、指1本でずらし、指2本でつまんで大きさを変えます。</b>重ねた画面で、肩・腰・足首などが重なるように合わせてください。</p>' +
       '<div class="seg"><button type="button" data-ad="-1">少し小さく</button><button type="button" data-ad="1">少し大きく</button><button type="button" data-ad="0">自動に戻す</button></div>' +
@@ -2634,6 +2662,13 @@
       paintAligned(); prepareFile();
     }));
     range.addEventListener('input', paintAligned);
+    const lineBtn = box.querySelector('[data-aline]');
+    lineBtn.hidden = !(crestView(after.m.view) && after.al);
+    lineBtn.addEventListener('click', () => {
+      pair.lines = !pair.lines;
+      lineBtn.textContent = pair.lines ? '角度の線を消す' : '角度の線を出す';
+      pair.redrawA(); pair.redrawB(); paintAligned(); prepareFile();
+    });
     // ---- 指で微調整（前の写真を動かす。後の写真は動かさない） ----
     const fitBtn = box.querySelector('[data-afit]'), fitBar = box.querySelector('[data-afitbar]'), anote = box.querySelector('[data-anote]');
     let adjusting = false, pending = 0;
