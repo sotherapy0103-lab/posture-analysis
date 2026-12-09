@@ -2315,7 +2315,8 @@
       '<button type="button" data-avideo class="sub">前後の動画を作る（約5秒）</button>' +
       '<video data-avid controls playsinline muted loop hidden></video>' +
       '<p class="note" data-avnote></p>' +
-      '<button type="button" data-avsend hidden>この動画を送る・保存する</button>';
+      '<button type="button" data-avsend hidden>この動画を送る・保存する</button>' +
+      '<button type="button" data-avdel class="sub" hidden>この動画を消す</button>';
     const cv = box.querySelector('canvas'), range = box.querySelector('input'), send = box.querySelector('[data-asend]');
     let mode = 'side', file = null, fileTurn = 0;
     const label = (g, text, x, y) => {
@@ -2465,7 +2466,7 @@
     });
     // ---- 前後の動画（前を見せる→入れ替わる→後を見せる）。端末の中で作り、外へは出さない ----
     const vidBtn = box.querySelector('[data-avideo]'), vid = box.querySelector('[data-avid]');
-    const vidNote = box.querySelector('[data-avnote]'), vidSend = box.querySelector('[data-avsend]');
+    const vidNote = box.querySelector('[data-avnote]'), vidSend = box.querySelector('[data-avsend]'), vidDel = box.querySelector('[data-avdel]');
     let vidFile = null;
     const ease = (x) => x < 0 ? 0 : x > 1 ? 1 : x * x * (3 - 2 * x);
     async function makeVideo(how) {
@@ -2497,7 +2498,7 @@
       return new Blob(chunks, { type: type.split(';')[0] });
     }
     vidBtn.addEventListener('click', async () => {
-      vidBtn.disabled = true; vidSend.hidden = true; vid.hidden = true; vidFile = null;
+      vidBtn.disabled = true; vidSend.hidden = true; vidDel.hidden = true; vid.hidden = true; vidFile = null;
       try {
         const how = mode === 'wipe' ? 'wipe' : 'fade';
         const blob = await makeVideo(how);
@@ -2506,7 +2507,7 @@
         vidFile = new File([blob], '前後_' + d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0') + ext, { type: blob.type });
         if (vid.src.startsWith('blob:')) URL.revokeObjectURL(vid.src);
         vid.src = URL.createObjectURL(blob);
-        vid.hidden = false; vidSend.hidden = false;
+        vid.hidden = false; vidSend.hidden = false; vidDel.hidden = false;
         vid.play().catch(() => {});
         vidNote.textContent = (how === 'wipe' ? '線が動いて入れ替わる' : 'じわっと入れ替わる') + '動画を作りました。上の「重ねる」「線で分ける」で、動画の入れ替わり方を選べます。';
       } catch (e) {
@@ -2514,6 +2515,15 @@
       } finally {
         vidBtn.disabled = false;
       }
+    });
+    // 作った動画を消す（この画面の中の動画だけ。送った先や写真に保存した分は、その場所で消す）
+    vidDel.addEventListener('click', () => {
+      if (!confirm('作った前後の動画を消しますか？\n（送った先や、写真に保存した分は消えません）')) return;
+      vid.pause();
+      if (vid.src.startsWith('blob:')) URL.revokeObjectURL(vid.src);
+      vid.removeAttribute('src'); vid.load();
+      vid.hidden = true; vidSend.hidden = true; vidDel.hidden = true; vidFile = null;
+      vidNote.textContent = '動画を消しました。もう一度作る時は「前後の動画を作る」を押してください。写真に保存した分は、iPhoneの「写真」から消してください。';
     });
     vidSend.addEventListener('click', () => {
       if (!vidFile) return;
