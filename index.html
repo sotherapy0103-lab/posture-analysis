@@ -1637,7 +1637,7 @@
     else drawOverlay(lm, W, H, m);
     drawBeauty(m, W, H);
     drawMarks(m, W, H);
-    if (o.handles) drawHandles(lm, W, H, editIds(m.view));
+    if (o.handles) drawHandles(lm, W, H, editIds(m.view).concat(beautyIds(m)));
   }
 
   // ---- 前回の写真を重ねる（立ち位置と向きをそろえるため） ----
@@ -1745,9 +1745,10 @@
       const on = i === sel;
       ctx.lineWidth = (on ? 4 : 3) * k;
       const joint = (i === 23 || i === 24) && lm[CL]; // 股関節は膝の線と同じ桃色、腸骨稜などは黄色
-      ctx.strokeStyle = on ? '#ff4d6d' : joint ? '#ff9ad5' : '#ffd54a';
-      ctx.fillStyle = on ? 'rgba(255,77,109,0.2)' : joint ? 'rgba(255,154,213,0.25)' : 'rgba(255,213,74,0.25)';
-      ctx.beginPath(); ctx.arc(q.x, q.y, 14 * k, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      const bsg = i >= BB && editing && editing.m.beauty ? editing.m.beauty.segs[(i - BB) >> 1] : null; // 美容の線の端は、その線の色の小さめの丸
+      ctx.strokeStyle = on ? '#ff4d6d' : bsg ? bsg[4] : joint ? '#ff9ad5' : '#ffd54a';
+      ctx.fillStyle = on ? 'rgba(255,77,109,0.2)' : bsg ? 'rgba(255,255,255,0.15)' : joint ? 'rgba(255,154,213,0.25)' : 'rgba(255,213,74,0.25)';
+      ctx.beginPath(); ctx.arc(q.x, q.y, (bsg ? 10 : 14) * k, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     });
     if (sel !== null && sel !== undefined && lm[sel]) drawLoupe(lm, W, H, sel, k);
   }
@@ -1784,7 +1785,7 @@
       if (base.sway) m.sway = base.sway;
       if (base.fromPhoto) m.fromPhoto = true;
       if (base.precise) m.precise = true;
-      if (base.beauty) m.beauty = base.beauty; // 体の輪郭から測った美容の数値と線は、点を直しても変わらない
+      if (base.beauty) m.beauty = beautyFromLm(base.beauty, lm); // 美容の線は、手で動かした端から出し直す（動かさなければそのまま）
       m.edited = true;
       return m;
     } finally { currentView = cv; sitting = si; }
@@ -1805,6 +1806,7 @@
     ALIGN_POSE.forEach((id, k) => { const a = rec.al[k]; if (a && (lm[id] || id === CL || id === CR)) { lm[id] = Object.assign(lm[id] || {}, { x: a[0], y: a[1] }); if (a[2] != null) lm[id].visibility = a[2]; } });
     return { name: nameEl.value.trim(), date: rec.date, img: c, lm: lm, world: null, hz: { d: typeof rec.m.levelled === 'number' ? rec.m.levelled : 0, t: rec.m.phoneTilt } };
   }
+  const pointName = (i) => i >= BB ? '線の端（美容の計測）' : POINT_NAMES[i] || '点';
   async function startEdit() {
     // 写真を読み込んで、まだ記録していない時は、先に記録してから直す
     if (source === 'photo' && photoCanvas && !frozen && latest) {
@@ -1827,13 +1829,13 @@
       view.parentElement.style.setProperty('--ar', W / H);
     }
     editing = {
-      lm: withCrest(shot.lm.map(p => p && Object.assign({}, p)), shownRecord.m.view), m: shownRecord.m, moved: false,
+      lm: beautyToLm(withCrest(shot.lm.map(p => p && Object.assign({}, p)), shownRecord.m.view), shownRecord.m), m: shownRecord.m, moved: false,
       list: await getList(shot.name), drag: null, sel: null
     };
     view.classList.add('editing');
     showTools();
     editPaint(false);
-    statusEl.textContent = '黄色の丸か、その少し下を指で触って動かすと、点を直せます（点は指の動きの半分だけ動き、隅の拡大鏡で位置を確かめられます）。合わせる所は、肩＝肩峰、腰の黄色＝腸骨稜（腰骨の上のふち・骨盤の傾き）、桃色＝股関節（膝の向き）、膝・足首＝見た目の中心です。触った点は、画像の下の矢印で1画素ずつ動かせます。終わったら「直し終える」を押してください。';
+    statusEl.textContent = '黄色の丸か、その少し下を指で触って動かすと、点を直せます（点は指の動きの半分だけ動き、隅の拡大鏡で位置を確かめられます）。合わせる所は、肩＝肩峰、腰の黄色＝腸骨稜（腰骨の上のふち・骨盤の傾き）、桃色＝股関節（膝の向き）、膝・足首＝見た目の中心です。美容の線（ピンク・紫など）は、両端の色の付いた小さい丸で、体の輪郭に合わせられます。触った点は、画像の下の矢印で1画素ずつ動かせます。終わったら「直し終える」を押してください。';
   }
   function editPaint(recalc) {
     const W = view.width, H = view.height;
@@ -1850,7 +1852,8 @@
     // 点の少し下（指が点を隠さぬ所）を触ってもつかめるように、つかめる範囲を広くとる
     const q = toCanvas(e), W = view.width, H = view.height, reach = 60 * pxScale();
     let best = null, bestD = reach;
-    editIds(editing.m.view).forEach((i) => {
+    editIds(editing.m.view).concat(beautyIds(editing.m)).forEach((i) => {
+      if (!editing.lm[i]) return;
       const h = handleXY(editing.lm, i, W, H, editing.m.view), d = Math.hypot(h.x - q.x, h.y - q.y);
       if (d < bestD) { best = i; bestD = d; }
     });
@@ -1941,7 +1944,7 @@
     const tv = VIEWS[currentView];
     const nb = document.getElementById('nudgeBar'), hasSel = !!(editing && editing.sel !== null && editing.sel !== undefined);
     nb.hidden = !hasSel;
-    if (hasSel) document.getElementById('nudgeName').textContent = '選んだ点：' + (/[左右]/.test(POINT_NAMES[editing.sel] || '') ? 'お客様の' : '') + (POINT_NAMES[editing.sel] || '点') + '（矢印で1画素ずつ動きます）';
+    if (hasSel) document.getElementById('nudgeName').textContent = '選んだ点：' + (/[左右]/.test(pointName(editing.sel)) ? 'お客様の' : '') + pointName(editing.sel) + '（矢印で1画素ずつ動きます）';
     document.getElementById('stopCamBtn').hidden = !(source === 'camera' && running);
     document.getElementById('tripodTip').hidden = !(tv && tiltMatters(currentView) && !isHrv({ view: currentView })) || (source === 'camera' && running && !frozen); // カメラで映している最中だけ出さない（撮った後・止めた時は出す）
     const photoReady = !!(source === 'photo' && photoCanvas && !frozen && latest && editIds(currentView).length);
@@ -2041,9 +2044,9 @@
   function bodyBeauty(m, mk) {
     const lm = mk.lm, P = (i) => ({ x: lm[i].x * mk.w, y: lm[i].y * mk.h });
     const vis = (i) => !unclearOf(lm, [i]);
-    const b = { rows: [], segs: [], notes: [] };
+    const b = { rows: [], segs: [], notes: [], calc: [], dim: [mk.w, mk.h] }; // calc＝行ごとの出し方（線を手で直した時に出し直すため）
     const v = VIEWS[m.view];
-    if (v.faceSide) return chinBeauty(lm, mk, P, vis, b);
+    if (v.faceSide) { delete b.calc; return chinBeauty(lm, mk, P, vis, b); }
     if (v.side) {
       // お腹：肩〜腰の下半分で、胴がいちばん厚い所
       const sh = P(v.ids[1]), hip = P(v.ids[2]), torso = Math.hypot(sh.x - hip.x, sh.y - hip.y) || 1;
@@ -2056,6 +2059,7 @@
       const front = v.dir > 0 ? best.run.r : best.run.l;
       b.rows.push(['お腹のいちばん厚い所（胴の長さ比）', best.run.w / torso * 100, 1, '％'],
         ['お腹の前への出（肩と腰を結ぶ線から・胴の長さ比）', (front - best.c.x) * v.dir / torso * 100, 1, '％']);
+      b.calc.push({ t: 'w', s: b.segs.length, ref: torso }, { t: 'pro', s: b.segs.length, end: v.dir > 0 ? 2 : 0, ax: best.c.x, dir: v.dir, ref: torso });
       b.segs.push(segOf(best.run, mk, '#ff7aa8'));
       if (best.run.w / torso > 0.9) b.notes.push('※ 腕がお腹にかかっているかもしれません。腕は胸の前で組んで撮ってください。');
       return b;
@@ -2078,6 +2082,8 @@
       b.rows.push(['くびれ比（いちばん細い所÷腰の幅・小さいほどくびれ）', waist.w / hipRun.w, 2, ''],
         ['胴のいちばん細い所（胴の長さ比）', waist.w / torso * 100, 1, '％'],
         ['腰の幅（胴の長さ比）', hipRun.w / torso * 100, 1, '％']);
+      const k0 = b.segs.length;
+      b.calc.push({ t: 'ratio', s: k0, s2: k0 + 1 }, { t: 'w', s: k0, ref: torso }, { t: 'w', s: k0 + 1, ref: torso });
       b.segs.push(segOf(waist, mk, '#ff7aa8'), segOf(hipRun, mk, '#c792ea'));
       if (waist.w >= hipRun.w * 0.95) b.notes.push('※ 腕が胴に付いて、くびれの幅に入っているかもしれません。腕を体から少し離して撮ってください。');
     } else b.notes.push('※ くびれの輪郭を読み取れませんでした。');
@@ -2095,6 +2101,7 @@
         if (!run) return;
         if (run.l <= ox && ox <= run.r) { merged = true; return; }
         b.rows.push([part + ' ' + names[k] + '（脚の長さ比）', run.w / len * 100, 1, '％']);
+        b.calc.push({ t: 'w', s: b.segs.length, ref: len });
         b.segs.push(segOf(run, mk, col));
       };
       meas(h, kn, 0.35, '太もも', '#ffb020');
@@ -2164,6 +2171,27 @@
     });
   }
 
+  // 美容の線（ピンクなど）の端も、点を直す画面で動かせる。点の番号は BB から（線ごとに2つ）
+  const BB = 40;
+  const beautyIds = (m) => m && m.beauty && m.beauty.calc && m.beauty.segs ? m.beauty.segs.flatMap((_, k) => [BB + 2 * k, BB + 2 * k + 1]) : [];
+  function beautyToLm(lm, m) {
+    beautyIds(m).forEach((id) => { const sg = m.beauty.segs[(id - BB) >> 1], e = (id - BB) & 1; lm[id] = { x: sg[e * 2], y: sg[e * 2 + 1], visibility: 1 }; });
+    return lm;
+  }
+  // 動かした端から、線と数値を出し直す（元の記録は書き換えず、新しい入れ物を返す）
+  function beautyFromLm(b, lm) {
+    if (!b || !b.calc || !b.dim) return b;
+    const [mw, mh] = b.dim;
+    const segs = b.segs.map((sg, k) => { const a = lm[BB + 2 * k], c = lm[BB + 2 * k + 1]; return a && c ? [a.x, a.y, c.x, c.y, sg[4]] : sg; });
+    const len = (k) => Math.hypot((segs[k][2] - segs[k][0]) * mw, (segs[k][3] - segs[k][1]) * mh) + 1; // 読み取りの幅は端から端まで（＋1画素）
+    const rows = b.rows.map((r, i) => {
+      const c = b.calc[i];
+      if (!c) return r;
+      const v = c.t === 'ratio' ? len(c.s) / len(c.s2) : c.t === 'pro' ? (segs[c.s][c.end] * mw - c.ax) * c.dir / c.ref * 100 : len(c.s) / c.ref * 100;
+      return [r[0], v].concat(r.slice(2));
+    });
+    return Object.assign({}, b, { segs: segs, rows: rows });
+  }
   function beautyComments(m) {
     if (!m.beauty) return [];
     const c = (m.beauty.notes || []).slice();
