@@ -198,7 +198,7 @@
     </div>
     <div id="stage"><canvas id="view" width="1280" height="720"></canvas><div id="waitNote" hidden>このままお待ちください</div><div id="holdNote" hidden></div></div>
     <div id="nudgeBar" hidden><span id="nudgeName"></span><button type="button" data-nudge="-1,0" aria-label="左へ">←</button><button type="button" data-nudge="0,-1" aria-label="上へ">↑</button><button type="button" data-nudge="0,1" aria-label="下へ">↓</button><button type="button" data-nudge="1,0" aria-label="右へ">→</button></div>
-    <div id="tripodTip" hidden>なるべく三脚を使ってください。<br>・スマホのレンズを床から85cmの高さに<br>・スマホはまっすぐ（画面左下の「スマホ水平」「前後の傾き」が両方OK）<br>・三脚とお客様の立ち位置は、毎回同じ所に<br>・立ち方は、かかとの間をこぶし一つ分あけ、つま先は正面（O脚・X脚が気になる方は、かかとと内くるぶしをそろえてもう一枚）<br>・服装はTシャツと短パンなど、体の線が分かるもの。ズボンのふちを腸骨稜（腰骨の上のふち）に合わせると、骨盤の点を合わせやすくなります<br>・撮影ボタンの後、5秒間はお客様に動かないでもらう<br>・自動の点は撮るたびに少しずれます。撮影したら、最後に「点を直す」で肩・骨盤などの点を合わせてください</div>
+    <div id="tripodTip" hidden>なるべく三脚を使ってください。<br>・スマホのレンズを床から85cmの高さに<br>・スマホはまっすぐ（画面左下の「スマホ水平」「前後の傾き」が両方OK）<br>・三脚とお客様の立ち位置は、毎回同じ所に<br>・立ち方は、かかとの間をこぶし一つ分あけ、つま先は正面（O脚・X脚が気になる方は、かかとと内くるぶしをそろえてもう一枚）<br>・服装はTシャツと短パンなど、体の線が分かるもの。ズボンのふちを腸骨稜（腰骨の上のふち）に合わせると、骨盤の点を合わせやすくなります。くびれも測る美容の方は、姿勢の一枚のあとに、ぴたりとしたシャツ一枚でズボンを低めに履いて、もう一枚撮ります（ズボンが高いと、くびれの輪郭が布で隠れます）<br>・撮影ボタンの後、5秒間はお客様に動かないでもらう<br>・自動の点は撮るたびに少しずれます。撮影したら、最後に「点を直す」で肩・骨盤などの点を合わせてください</div>
     <video id="video" playsinline muted></video>
     <p id="status" class="note">「①カメラ開始」を押し、お客様を全身が入るように映してください。</p>
     <div class="actions">
@@ -622,7 +622,7 @@
     frames.forEach(f => {
       try {
         rowsOf(computeAt(f.lm, f.world, W, H, f.d)).forEach(r => {
-          if (typeof r[1] === 'number' && isFinite(r[1])) (vals[r[0]] = vals[r[0]] || []).push(r[1]);
+          if (r[3] !== '点' && typeof r[1] === 'number' && isFinite(r[1])) (vals[r[0]] = vals[r[0]] || []).push(r[1]);
         });
       } catch (e) { /* 読めぬこまは飛ばす */ }
     });
@@ -1381,7 +1381,7 @@
   // list（このお客様の記録）を渡すと、結帯は同じ日（day＝記録の日）の反対の手と比べる
   function makeComments(m, list, day) {
     const v = VIEWS[m.view];
-    return warnings(m).concat(v.face ? faceComments(m) : v.motion ? motionComments(m, list, day) : postureComments(m), beautyComments(m));
+    return warnings(m).concat(v.face ? faceComments(m) : v.motion ? motionComments(m, list, day) : scoreComments(m).concat(postureComments(m)), beautyComments(m));
   }
 
   function postureComments(m) {
@@ -1453,9 +1453,45 @@
   function viewLabel(m) { return (VIEWS[viewOf(m)] ? VIEWS[viewOf(m)].label : '横（旧）') + (m.sit ? '・座位' : ''); }
   function groupOf(m) { return viewOf(m) + (m.sit ? '-sit' : ''); } // 比べるのは同じ組どうし
   // 数値はどれも「画面の右が下がると＋」で記録している。表ではお客様の左右に読み替えて書く
+  // ---- 姿勢の目安の点（整体の立位・座位の 正面・後ろ・横 だけ。美容には付けない） ----
+  // 100点から、差の大きさに応じて引く。写真の誤差があるので5点刻み。向きごとに別の点で、混ぜない
+  const SCORE_ROW = '姿勢の目安（100点満点）';
+  function scoreItems(m) {
+    const v = VIEWS[viewOf(m)];
+    if (useKind === 'biyou' || !v || m.rows || v.motion || v.face || v.faceSide || v.supine || v.hrv || viewOf(m) === 'oldSide') return null;
+    const cut = (x) => Math.min(20, Math.max(0, x));
+    const out = [];
+    // [名前, 引く点, 印]。印は ◎ほぼそろっている ○少し差 △差が目立つ
+    const add = (name, a, good, bad, pen, w) => out.push([name, cut(pen) * (a < good ? 0 : w), a < good ? '◎' : a < bad ? '○' : '△']);
+    const tilt = (name, t, w) => { const a = Math.abs(t); add(name, a, 1.5, 3, (a - 1.5) * 10 / 3, w); };
+    if (v.side) {
+      if (typeof m.headFwd === 'number') { const a = Math.max(0, m.headFwd); add('頭の前後', a, 0.15, 0.25, (a - 0.15) * 100, 1); }
+      if (typeof m.lean === 'number') { const a = Math.abs(m.lean); add('上半身の傾き', a, 3, 5, (a - 2) * 5 / 3, 1); }
+    } else {
+      if (typeof m.shoulderTilt !== 'number' || typeof m.hipTilt !== 'number') return null;
+      tilt('肩', m.shoulderTilt, 1); tilt('骨盤', m.hipTilt, 1); tilt('肩と骨盤の食い違い', m.shoulderTilt - m.hipTilt, 0.5);
+      const knee = (name, t) => { const a = Math.abs(t); add(name, a, 3, 5, (a - 3) * 10 / 3, 0.5); };
+      if (typeof m.kneeR === 'number') { knee('右膝', m.kneeR); knee('左膝', m.kneeL); }
+    }
+    return out.length ? out : null;
+  }
+  function scoreOf(m) {
+    const items = scoreItems(m);
+    return items ? Math.max(0, Math.round((100 - items.reduce((x, it) => x + it[1], 0)) / 5) * 5) : null;
+  }
+  function scoreComments(m) {
+    const items = scoreItems(m);
+    if (!items) return [];
+    const n = scoreOf(m);
+    return ['姿勢の目安 ' + n + '点：' + (n >= 90 ? 'そろっています。' : n >= 80 ? 'おおむねそろっています。' : '差が目立つ所があります。') +
+      '（' + items.map(it => it[0] + it[2]).join('・') + '）' + (m.kneeHidden ? '膝は写っていないため、点に入っていません。' : '') +
+      '※ 写真から見た目安で、診断ではありません。'];
+  }
   function rowsOf(m) {
     const rows = m.rows ? m.rows : baseRows(m).concat(m.beauty && m.beauty.rows ? m.beauty.rows : [], swayRows(m));
     // 体の角度は整数に（スマホの傾き・揺れの行は除く）。表・比べ・渡す画像のどれも同じ
+    const sc = scoreOf(m);
+    if (sc !== null) rows.push([SCORE_ROW, sc, 0, '点']);
     return rows.map(r => r[3] === '°' && r[2] > 0 && !/スマホ|揺れ/.test(r[0]) ? [r[0], Math.round(r[1]) || 0, 0, r[3]].concat(r.slice(4)) : r);
   }
   function swayRows(m) {
@@ -1993,7 +2029,7 @@
   }
   const needsMask = (m) => beautyOn(m.view) && !VIEWS[m.view].face && !m.sit;
   const BEAUTY_GUIDE = {
-    front: '【美容の計測：くびれ・脚】服はめくるか、体に沿う服で撮ります。腕は体から少し離し（脇の隙間が見えるように）、足は肩幅に開いて、つま先を正面へ。息は自然に吐いたところで止めます。毎回、同じ服・同じ時間帯でそろえてください。',
+    front: '【美容の計測：くびれ・脚】服はめくるか、体に沿う服で撮ります（ズボンのふちを腸骨稜に上げた姿勢の一枚とは別に、ズボンを低めに履いて撮ると、くびれの輪郭が出ます）。腕は体から少し離し（脇の隙間が見えるように）、足は肩幅に開いて、つま先を正面へ。息は自然に吐いたところで止めます。毎回、同じ服・同じ時間帯でそろえてください。',
     right: '【美容の計測：お腹】服はめくるか、体に沿う服で撮ります。腕は胸の前で組みます（お腹にかからぬ高さで）。息は自然に吐いたところで止め、お腹に力を入れたり引っ込めたりしないでもらいます。毎回、同じ服・同じ時間帯でそろえてください。',
     face: '【美容の計測：小顔】髪を耳にかけ、前髪を上げます。表情はゆるめ、口は軽く閉じます。まっすぐ正面を向き、あごを上げ下げしないでもらいます。',
     faceSide: '【美容の計測：あご下・試し】髪は後ろにまとめ、首元の開いた服で撮ります。真横を向き、目線はまっすぐ前（あごを上げ下げしない）。肩の力を抜いてもらいます。'
@@ -2956,7 +2992,7 @@
           if (o === null) return '<tr><td>' + escapeHtml(withNorm(r[0])) + '</td><td>—</td><td>' + r[1].toFixed(r[2]) + escapeHtml(r[3]) + '</td></tr>';
           const d = r[1] - o;
           // 角度の差は、写真の読み取りと点の合わせの誤差（約±2°）を含む。小さい差には「誤差の範囲」と添える
-          const mark = r[3] === '°' && !isHrv(after.m) ? (Math.abs(d) <= 2 ? ' <small style="color:#8a6d00">誤差の範囲</small>' : Math.abs(d) >= 5 ? ' <small style="color:#2f6f6f">確かな変化</small>' : '') : '';
+          const mark = r[3] === '点' ? (Math.abs(d) <= 5 ? ' <small style="color:#8a6d00">変化なし</small>' : '') : r[3] === '°' && !isHrv(after.m) ? (Math.abs(d) <= 2 ? ' <small style="color:#8a6d00">誤差の範囲</small>' : Math.abs(d) >= 5 ? ' <small style="color:#2f6f6f">確かな変化</small>' : '') : '';
           return '<tr><td>' + escapeHtml(withNorm(r[0])) + '</td><td>' + o.toFixed(r[2]) + escapeHtml(r[3]) + '</td><td>' +
             r[1].toFixed(r[2]) + escapeHtml(r[3]) + '（' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + '）' + mark + '</td></tr>';
         }).join('') +
