@@ -1763,8 +1763,30 @@
   }
   const editBtn = document.getElementById('editBtn');
   const editDone = document.getElementById('editDone'), editCancel = document.getElementById('editCancel');
+  // 一覧から開いた前の記録も直せるように、残した写真（線のないもの）から読み直す。手で直した点は記録の点を使う
+  const fromRecordOk = (r) => !!(r && r.ghost && r.al && r.m && !(VIEWS[viewOf(r.m)] || {}).motion);
+  async function shotFromRecord(rec) {
+    const img = await loadImage(rec.ghost);
+    const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+    c.getContext('2d').drawImage(img, 0, 0);
+    let lm = null;
+    waiting(true);
+    try { lm = await heavyRead([c]); } catch (e) { lm = null; } finally { waiting(false); }
+    if (!lm) return null;
+    lm = lm.map(p => Object.assign({}, p));
+    ALIGN_POSE.forEach((id, k) => { const a = rec.al[k]; if (a && lm[id]) { lm[id].x = a[0]; lm[id].y = a[1]; if (a[2] != null) lm[id].visibility = a[2]; } });
+    return { name: nameEl.value.trim(), date: rec.date, img: c, lm: lm, world: null, hz: { d: typeof rec.m.levelled === 'number' ? rec.m.levelled : 0, t: rec.m.phoneTilt } };
+  }
   async function startEdit() {
-    if (!shot || !shownRecord || shownRecord.date !== shot.date) return;
+    if (!shownRecord) return;
+    if (!shot || shownRecord.date !== shot.date) {
+      if (!fromRecordOk(shownRecord)) return;
+      statusEl.textContent = '記録の写真から点を読み直しています…';
+      const rec = shownRecord, s2 = await shotFromRecord(rec);
+      if (shownRecord !== rec) return;
+      if (!s2) { statusEl.textContent = 'この記録の写真から点を読み直せませんでした。'; return; }
+      shot = s2;
+    }
     const W = shot.img.width, H = shot.img.height;
     if (view.width !== W || view.height !== H) {
       view.width = W; view.height = H;
@@ -1889,7 +1911,7 @@
     if (hasSel) document.getElementById('nudgeName').textContent = '選んだ点：' + (/[左右]/.test(POINT_NAMES[editing.sel] || '') ? 'お客様の' : '') + (POINT_NAMES[editing.sel] || '点') + '（矢印で1画素ずつ動きます）';
     document.getElementById('stopCamBtn').hidden = !(source === 'camera' && running);
     document.getElementById('tripodTip').hidden = !(tv && tiltMatters(currentView) && !isHrv({ view: currentView })) || (source === 'camera' && running && !frozen); // カメラで映している最中だけ出さない（撮った後・止めた時は出す）
-    const canEdit = !!(frozen && shot && shownRecord && shownRecord.date === shot.date && editIds(shownRecord.m.view).length);
+    const canEdit = !!(frozen && shownRecord && editIds(shownRecord.m.view).length && (shot && shownRecord.date === shot.date || fromRecordOk(shownRecord)));
     const v = VIEWS[currentView];
     // 動きの検査の時だけ、カメラ開始の横に出す。カメラで映している間だけ押せる
     sweepBtn.hidden = !(v && v.motion && !v.face);
