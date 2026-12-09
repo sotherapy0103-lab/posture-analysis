@@ -261,7 +261,7 @@
     <p style="margin:0 0 6px">© 2026 渡辺恵介　姿見 -Sugatami-　無断複製・転載・再販を禁じます</p>
     <details style="text-align:left;max-width:640px;margin:0 auto">
       <summary style="text-align:center;cursor:pointer">利用規約を読む</summary>
-      <div style="font-size:12px;line-height:1.7;margin-top:8px">
+      <div id="termsBody" style="font-size:12px;line-height:1.7;margin-top:8px">
         <p><b>第1条（適用）</b><br>この規約は、「姿見 -Sugatami-」（以下「本アプリ」）の利用に関する決まりです。本アプリを使った時点で、この規約に同意したものとします。</p>
         <p><b>第2条（権利）</b><br>本アプリのプログラム・画面・文章・アイコン・名称に関する権利は、渡辺恵介に属します。利用者にお渡しするのは、本アプリを使う権利（利用権）だけです。</p>
         <p><b>第3条（禁止事項）</b><br>次のことはお断りします。<br>1. 本アプリのプログラム・画面・文章・アイコンを、複製・転載・配布・販売・貸し出しすること<br>2. 本アプリの仕組みを解析し、そのコードを抜き出して別の製品やサービスに使うこと<br>3. 本アプリと同じ、または似た名称・アイコンを、別のサービスに使うこと<br>4. 本アプリを、第三者に無断で使わせること<br>5. その他、権利者または第三者の権利を傷つけること</p>
@@ -3355,6 +3355,33 @@
   renderHistory();
   renderNames();
   checkBackup();
+})();
+</script>
+<div id="termsGate" hidden style="position:fixed;inset:0;z-index:9999;background:rgba(20,40,40,.96);display:none;align-items:center;justify-content:center;padding:16px">
+  <div style="background:#fff;color:#222;border-radius:14px;max-width:560px;width:100%;max-height:92vh;display:flex;flex-direction:column;overflow:hidden">
+    <div style="background:#2f4f4f;color:#fff;padding:14px 18px;font-weight:bold">ご利用の前に　姿見 -Sugatami- 利用規約</div>
+    <div id="termsGateBody" style="padding:14px 18px;overflow:auto;font-size:13px;line-height:1.7;-webkit-overflow-scrolling:touch"></div>
+    <div style="padding:12px 18px;border-top:1px solid #ddd;text-align:center">
+      <button type="button" id="termsAgree" style="font-size:16px;padding:12px 28px;border:0;border-radius:10px;background:#2f4f4f;color:#fff;width:100%">規約に同意して使う</button>
+      <p id="termsNo" class="note" style="font-size:12px;margin:8px 0 0">同意いただけない場合は、このまま閉じてください。</p>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  const KEY = 'sugatami-terms-agreed-v1';
+  const gate = document.getElementById('termsGate');
+  let agreed = false;
+  try { agreed = !!localStorage.getItem(KEY); } catch (e) { agreed = false; }
+  if (agreed) return;
+  document.getElementById('termsGateBody').innerHTML = document.getElementById('termsBody').innerHTML;
+  gate.hidden = false;
+  gate.style.display = 'flex';
+  document.getElementById('termsAgree').addEventListener('click', () => {
+    try { localStorage.setItem(KEY, new Date().toISOString()); } catch (e) { /* 記録できぬ端末では毎回出る */ }
+    gate.style.display = 'none';
+    gate.hidden = true;
+  });
 })();
 </script>
 </body>
