@@ -151,7 +151,8 @@
         <button type="button" data-hrvkind="orth">寝る→立つ<small style="display:block;font-size:11px;opacity:.75">約4分・試し</small></button>
       </div>
       <p id="hrvOrthGuide" class="note" hidden>【寝る→立つ】仰向けで指を当てて1分測り、合図が出たら<b>指を当てたまま</b>ゆっくり立って「立った」を押します。立ったまま3分測ります（1分を過ぎれば途中で終えられます）。<b style="color:#c62828">立ちくらみの恐れがあります。転んでも大丈夫な所で、必ずそばについてください。ふらついたらすぐ座るか横になってもらいます。</b></p>
-      <p class="note">スマホの<b>後ろのカメラ</b>に<b>人差し指の腹</b>をそっと当てて、60秒測ります。座って1分ほど落ち着いてから、話さず・動かず・楽に息をしてもらってください。強く押さえすぎないこと。カメラが2つ以上ある機種は、下の小窓が<b>赤一色</b>になるレンズに当てます。</p>
+      <p id="hrvSitGuide" class="note">【座って】座って1分ほど落ち着いてから、指を当てて60秒測ります。話さず・動かず・楽に息をしてもらってください。</p>
+      <p class="note">指は、スマホの<b>後ろのカメラ</b>に<b>人差し指の腹</b>をそっと当てます。強く押さえすぎないこと。カメラが2つ以上ある機種は、下の小窓が<b>赤一色</b>になるレンズに当てます。</p>
       <div id="hrvCamRow" class="picks" hidden><span>使うレンズ</span><select id="hrvCam"></select></div>
       <div class="hrvRow"><video id="hrvVid" playsinline muted></video><div><div id="hrvLive">-- <small>拍/分</small></div><div id="hrvSub" class="note"></div></div></div>
       <p id="hrvStatus" class="note">お名前を入れて、「指を当てて測る」を押してください。</p>
@@ -1160,6 +1161,19 @@
   }
 
   // 記録の向き（向き選択がなかった頃の記録は推定する）
+  // 自律神経の項目の「正常範囲」の目安（健康な大人の報告をもとにした幅。年齢・体力・測る長さで変わる）
+  const RMSSD_NORM = '目安 およそ19〜75ms・平均42ms（年齢とともに下がる）';
+  const NORMS = {
+    '心拍数': '安静時の目安 60〜100拍/分',
+    '寝た時の心拍数': '安静時の目安 60〜100拍/分',
+    'ゆらぎ RMSSD（大きいほど休む側の神経が働いている目安）': RMSSD_NORM,
+    '寝た時のゆらぎ RMSSD': RMSSD_NORM,
+    'ゆらぎ SDNN': '目安 およそ32〜93ms・平均50ms',
+    '上がり幅（最高−寝た時）': '目安 30拍/分未満（10代は40未満）',
+    '30:15比（参考・立った後の戻り）': '目安 1.04以上（1.01〜1.03は境目、1.00以下は低め）'
+  };
+  const withNorm = (label) => NORMS[label] ? label + '〔' + NORMS[label] + '〕' : label;
+  const NORM_NOTE = '※ 正常範囲の目安は、健康な大人の報告（多くは5分間・横になって測ったもの）をもとにした幅で、年齢・体力・測る長さで変わります。';
   const isHrv = (m) => !!(VIEWS[viewOf(m)] || {}).hrv;
   function viewOf(m) { return m.view || (m.sideView ? 'oldSide' : 'front'); }
   function viewLabel(m) { return (VIEWS[viewOf(m)] ? VIEWS[viewOf(m)].label : '横（旧）') + (m.sit ? '・座位' : ''); }
@@ -1228,7 +1242,9 @@
   function showResult(m, comments, record) {
     const shown = record ? record.m : m;
     metricsEl.innerHTML = (isHrv(shown) ? '' : '向き：') + viewLabel(shown) + '<br>' +
-      rowsOf(shown).map(r => escapeHtml(r[0] + '：' + r[1].toFixed(r[2]) + r[3])).join('<br>');
+      rowsOf(shown).map(r => escapeHtml(r[0] + '：' + r[1].toFixed(r[2]) + r[3]) +
+        (NORMS[r[0]] ? '<br><small style="color:#2f6f6f">　' + escapeHtml(NORMS[r[0]]) + '</small>' : '')).join('<br>') +
+      (isHrv(shown) ? '<br><small>' + escapeHtml(NORM_NOTE) + '</small>' : '');
     const rec = record || (shownRecord && shownRecord.m === m ? shownRecord : null);
     drawCurve(rec && rec.series);
     const list = record ? record.comments : comments;
@@ -1836,9 +1852,9 @@
         '<table><tr><th>' + escapeHtml(viewLabel(after.m)) + '</th><th>前</th><th>後</th></tr>' +
         rowsOf(after.m).map((r) => {
           const o = sameRow(old, r);
-          if (o === null) return '<tr><td>' + escapeHtml(r[0]) + '</td><td>—</td><td>' + r[1].toFixed(r[2]) + escapeHtml(r[3]) + '</td></tr>';
+          if (o === null) return '<tr><td>' + escapeHtml(withNorm(r[0])) + '</td><td>—</td><td>' + r[1].toFixed(r[2]) + escapeHtml(r[3]) + '</td></tr>';
           const d = r[1] - o;
-          return '<tr><td>' + escapeHtml(r[0]) + '</td><td>' + o.toFixed(r[2]) + escapeHtml(r[3]) + '</td><td>' +
+          return '<tr><td>' + escapeHtml(withNorm(r[0])) + '</td><td>' + o.toFixed(r[2]) + escapeHtml(r[3]) + '</td><td>' +
             r[1].toFixed(r[2]) + escapeHtml(r[3]) + '（' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + '）</td></tr>';
         }).join('') +
         '</table><p class="note">' + (isHrv(after.m) ? '※ 時間帯・食事・眠り・測る前の過ごし方でも数値が動くため、同じ条件で測ると比べやすくなります。' : '※ 撮る距離や立ち位置が違うと数値が動くため、同じ条件で撮ると比べやすくなります。') + '</p>';
@@ -2082,6 +2098,14 @@
       g.fillStyle = '#222'; g.font = '30px ' + FONT;
       const lines = wrapText(g, r[0], old ? 500 : 700);
       lines.forEach((t, j) => g.fillText(t, P, y + 44 + j * 40));
+      // 正常範囲の目安は、項目名の下に小さく
+      let normH = 0;
+      if (NORMS[r[0]]) {
+        g.fillStyle = '#2f6f6f'; g.font = '24px ' + FONT;
+        const nl = wrapText(g, NORMS[r[0]], old ? 500 : 700);
+        nl.forEach((t, j) => g.fillText(t, P, y + 44 + lines.length * 40 + j * 32));
+        normH = nl.length * 32;
+      }
       g.textAlign = 'right'; g.font = 'bold 32px ' + FONT;
       if (old) {
         g.fillStyle = '#777'; g.fillText(o === null ? '—' : fmt(r, o), S - P - 300, y + 44);
@@ -2095,7 +2119,7 @@
         g.fillStyle = '#222'; g.fillText(fmt(r, r[1]), S - P, y + 44);
       }
       g.textAlign = 'left';
-      y += Math.max(64, 24 + lines.length * 40);
+      y += Math.max(64, 24 + lines.length * 40 + normH);
     });
     g.strokeStyle = '#ddd'; g.beginPath(); g.moveTo(P, y); g.lineTo(S - P, y); g.stroke();
     y += 60;
@@ -2112,7 +2136,7 @@
       y += 40;
     }
     g.fillStyle = '#777'; g.font = '24px ' + FONT;
-    wrapText(g, isHrv(rec.m) ? '※ 指先の脈から読み取った自律神経の目安です。医療上の診断ではありません。' : '※ 写真から読み取った姿勢の目安です。医療上の診断ではありません。', S - P * 2).forEach((line) => { y += 36; g.fillText(line, P, y); });
+    wrapText(g, isHrv(rec.m) ? NORM_NOTE + '指先の脈から読み取った自律神経の目安です。医療上の診断ではありません。' : '※ 写真から読み取った姿勢の目安です。医療上の診断ではありません。', S - P * 2).forEach((line) => { y += 36; g.fillText(line, P, y); });
     y += P;
     const out = document.createElement('canvas');
     out.width = S; out.height = Math.round(y);
@@ -2685,6 +2709,7 @@
       kind = b.dataset.hrvkind;
       kindBtns.forEach(x => x.classList.toggle('sel', x === b));
       g('hrvOrthGuide').hidden = kind !== 'orth';
+      g('hrvSitGuide').hidden = kind === 'orth';
       startB.textContent = kind === 'orth' ? '指を当てて測る（寝る→立つ）' : '指を当てて測る（60秒）';
       applyView();
     }));
