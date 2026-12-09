@@ -51,6 +51,8 @@
   .photos figure{margin:0;flex:1;min-width:0;text-align:center;font-size:12px;color:#555}
   .photos img{width:100%;border-radius:6px;display:block}
   .aligned{margin:6px 0 10px}
+  .ask{background:#eef6f6;border:2px solid #2f6f6f;border-radius:10px;padding:12px 14px;margin:0 0 12px;color:#234}
+  .ask .views{margin:8px 0}
   .beautyGuide{background:#fff4f7;border-left:4px solid #d0587e;padding:8px 10px;border-radius:6px;color:#5a2a3a}
   .aligned canvas{width:100%;border-radius:6px;display:block;margin:6px 0}
   .aligned input[type=range]{width:100%}
@@ -103,6 +105,16 @@
   <div id="safariNote" class="warn" hidden>今はSafariの画面で開いています。Safariでは、しばらく開かないと記録が消えることがあります。共有ボタン（□に↑）→「ホーム画面に追加」でアイコンを作り、そこから開いてください。なお、Safariで撮った記録はアイコンの方には出ません（「控えを書き出す」「控えを読み込む」で移せます）。</div>
   <div id="backupNote" class="warn" hidden><span id="backupText"></span><br>
     <button id="backupNow" type="button">今すぐ控えを書き出す</button><button id="backupLater" type="button" class="sub">あとで</button></div>
+  <div id="useAsk" class="ask" hidden>
+    <b>はじめに、使い方を選んでください</b>
+    <div class="views">
+      <button type="button" data-ask="seitai">整体</button>
+      <button type="button" data-ask="biyou">美容</button>
+      <button type="button" data-ask="both">両方</button>
+    </div>
+    <small>整体＝姿勢・動きの検査・自律神経。美容＝姿勢に、お腹・くびれ・脚・あご下・小顔の計測が加わります。両方＝すべて。<br><b>あとから、画面のいちばん下の「院の設定」でいつでも変えられます。</b></small>
+  </div>
+  <p id="useAskDone" class="note" hidden></p>
   <section class="card">
     <div id="modes" class="views">
       <button type="button" data-mode="posture" class="sel">姿勢</button>
@@ -3350,6 +3362,20 @@
     applyView();
   }));
   applyUse();
+  // 初めて開いた時だけ、使い方を選んでもらう（選ばずに使っても、整体として動く）
+  if (!localStorage.getItem(USE_KEY)) {
+    const ask = $id('useAsk'), done = $id('useAskDone');
+    ask.hidden = false;
+    ask.querySelectorAll('[data-ask]').forEach(b => b.addEventListener('click', () => {
+      useKind = b.dataset.ask;
+      localStorage.setItem(USE_KEY, useKind);
+      applyUse();
+      applyView();
+      ask.hidden = true;
+      done.hidden = false;
+      done.textContent = '「' + b.textContent + '」にしました。あとから、画面のいちばん下の「院の設定」でいつでも変えられます。';
+    }));
+  }
   // 部位を選ぶと、その部位の最初の検査に切り替える
   choose('parts', 'part', v => { motion = Object.keys(MOTIONS).find(id => partOf(id) === v); });
   const postureButtons = document.querySelectorAll('#postures button');
