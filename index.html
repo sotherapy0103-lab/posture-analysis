@@ -127,6 +127,7 @@
       <button type="button" data-part="shoulder" class="sel">肩</button>
       <button type="button" data-part="trunk">体幹</button>
       <button type="button" data-part="neck">首</button>
+      <button type="button" data-part="leg">脚</button>
     </div>
     <div id="motions" class="views" hidden>
       <button type="button" data-motion="banzaiSide" class="sel">腕を前に上げる<small>横から撮る</small></button>
@@ -146,6 +147,8 @@
       <button type="button" data-motion="neckBendL">首の側屈 左<small>正面から撮る</small></button>
       <button type="button" data-motion="neckRotR">首の回旋 右<small>正面から撮る</small></button>
       <button type="button" data-motion="neckRotL">首の回旋 左<small>正面から撮る</small></button>
+      <button type="button" data-motion="squatSide">しゃがむ<small>横から撮る</small></button>
+      <button type="button" data-motion="squatFront">しゃがむ<small>正面から撮る</small></button>
     </div>
     <div id="sides" class="views" hidden>
       <button type="button" data-side="right" class="sel">右側をカメラへ</button>
@@ -332,10 +335,13 @@
     neckBendR: { label: '首の側屈 右', guide: '正面を向き、肩を上げずに、お客様の右へ首を倒して止めてもらう。' },
     neckBendL: { label: '首の側屈 左', guide: '正面を向き、肩を上げずに、お客様の左へ首を倒して止めてもらう。' },
     neckRotR: { label: '首の回旋 右', guide: '正面を向き、体はそのまま、顔だけ右へ向けて止めてもらう。' },
-    neckRotL: { label: '首の回旋 左', guide: '正面を向き、体はそのまま、顔だけ左へ向けて止めてもらう。' }
+    neckRotL: { label: '首の回旋 左', guide: '正面を向き、体はそのまま、顔だけ左へ向けて止めてもらう。' },
+    squatSide: { label: 'しゃがむ（横から）', side: true, guide: '横を向き、足を腰幅に開いて、かかとを床につけたまま、できるところまでしゃがんでもらう。腕は前へ伸ばしてよい。ふらつく方は壁や椅子に手を添えてもらう。' },
+    squatFront: { label: 'しゃがむ（正面から）', guide: '正面を向き、足を腰幅に開き、つま先を正面に向けて、できるところまでしゃがんでもらう。腕は前へ伸ばしてよい。ふらつく方は壁や椅子に手を添えてもらう。' }
   });
+  const isSquat = (id) => id === 'squatSide' || id === 'squatFront';
   const isNeck = (id) => id.indexOf('neck') === 0;
-  const partOf = (id) => isNeck(id) ? 'neck'
+  const partOf = (id) => isNeck(id) ? 'neck' : isSquat(id) ? 'leg'
     : ['banzaiSide', 'banzaiFront', 'banzai', 'keppatsu', 'kettai'].includes(id) ? 'shoulder' : 'trunk';
   Object.keys(MOTIONS).forEach((id) => {
     const mo = MOTIONS[id];
@@ -509,7 +515,7 @@
   const SUPINE_GUIDE = 'お客様の頭の後ろに立ち、胸の高さから足の方へ見下ろして、頭が画面の下・足先が画面の上に入るように映してください。体の真ん中にカメラを合わせてください。';
   function tiltMatters(view) {
     const v = VIEWS[view];
-    return !!v && !v.face && !v.faceSide && !v.supine && (!v.motion || ['flex', 'ext', 'bendR', 'bendL'].includes(v.motion));
+    return !!v && !v.face && !v.faceSide && !v.supine && (!v.motion || ['flex', 'ext', 'bendR', 'bendL', 'squatSide', 'squatFront'].includes(v.motion));
   }
 
   // ---- 読み取りのならし ----
@@ -904,6 +910,40 @@
         used.push(v.arm[3]);
         rows.push(['指先からくるぶしの高さ（胴比）', (ankle.y - p(v.arm[3]).y) / len * 100, 0, '％']);
       }
+    } else if (id === 'squatSide') {
+      // しゃがむ（横から）：カメラ側の脚で、膝・股関節の曲がりと上半身・すねの倒れを見る
+      const hipId = v.arm[4], sh = p(v.arm[0]), hip = p(hipId), knee = p(hipId + 2), ankle = p(hipId + 4);
+      const heel = p(hipId + 6), toe = p(hipId + 8);
+      const len = Math.hypot(sh.x - hip.x, sh.y - hip.y) || 1;
+      used = [v.arm[0], hipId, hipId + 2, hipId + 4];
+      const fwd = (a, b) => Math.atan2((a.x - b.x) * v.dir, b.y - a.y) * 180 / Math.PI; // b から見て a が前へ倒れた角度
+      rows = [
+        ['膝の曲がり', 180 - between(hip, knee, ankle), 0, '°'],
+        ['股関節の曲がり', 180 - between(sh, hip, knee), 0, '°'],
+        ['上半身の前への倒れ', fwd(sh, hip), 0, '°', 'noSweep'],
+        ['すねの前への倒れ', fwd(knee, ankle), 0, '°', 'noSweep'],
+        ['しゃがみの深さ（腰が膝より下で＋・胴比）', (hip.y - knee.y) / len * 100, 0, '％']
+      ];
+      if (!unclearOf(lm, [hipId + 6, hipId + 8])) rows.push(['かかとの浮き（試し・胴比）', (toe.y - heel.y) / len * 100, 1, '％']);
+    } else if (id === 'squatFront') {
+      // しゃがむ（正面から）：膝が内へ入るか、腰が左右へ逃げるか。お客様の右は画面の左
+      used = [11, 12, 23, 24, 25, 26, 27, 28];
+      const hipW = Math.abs(p(23).x - p(24).x) || 1;
+      const legs = [[23, 25, 27], [24, 26, 28]].sort((a, b) => p(a[0]).x - p(b[0]).x); // [お客様の右, 左]
+      const kneeIn = (leg, outward) => (p(leg[2]).x - p(leg[1]).x) * outward / hipW * 100; // ＋＝くるぶしより内へ
+      const depth = (leg) => {
+        const thigh = Math.hypot(p(leg[1]).x - p(leg[0]).x, p(leg[1]).y - p(leg[0]).y);
+        const shin = Math.hypot(p(leg[2]).x - p(leg[1]).x, p(leg[2]).y - p(leg[1]).y) || 1;
+        return Math.max(0, (1 - thigh / shin) * 100);
+      };
+      const ankC = mid(27, 28);
+      rows = [
+        ['しゃがみの深さ（目安・太ももの縮み）', (depth(legs[0]) + depth(legs[1])) / 2, 0, ''],
+        ['右膝の内への入り（＋内・−外・腰幅比）', kneeIn(legs[0], -1), 0, '％'],
+        ['左膝の内への入り（＋内・−外・腰幅比）', kneeIn(legs[1], 1), 0, '％'],
+        ['腰の左右のずれ（＋お客様の右・腰幅比）', (ankC.x - hipC.x) / hipW * 100, 0, '％'],
+        ['骨盤の傾き（＋はお客様の左が下）', angleDeg(p(23).x < p(24).x ? p(23) : p(24), p(23).x < p(24).x ? p(24) : p(23)), 1, '°', 'noSweep']
+      ];
     } else if (id === 'bendR' || id === 'bendL') {
       // 正面では、お客様の右は画面の左
       const sign = id === 'bendR' ? -1 : 1;
@@ -957,6 +997,25 @@
           ? (d < 0 ? '右' : '左') + '手の方が上まで届きにくい傾向があります（' + dayText + 'の' + o + '手の記録と比べて・目安）。'
           : dayText + 'の' + o + '手の記録と比べて、左右の差は小さめです（目安）。');
       } else c.push(o + '手も撮ると、同じ日の記録どうしで左右を比べられます。');
+    }
+    if (id === 'squatSide') {
+      const val = (k) => (m.rows.find(r => r[0].startsWith(k)) || [0, NaN])[1];
+      const dp = val('しゃがみの深さ'), lean = val('上半身'), heel = val('かかと');
+      c.push(dp >= 0 ? '腰が膝の高さまで下りています（目安）。' : '腰は膝より上で止まっています（目安）。');
+      if (lean >= 45) c.push('上半身が大きく前へ倒れています（約' + lean.toFixed(0) + '°・目安）。足首の硬さや、お尻・太ももの使い方が関わることがあります。');
+      if (heel >= 3) c.push('かかとが浮いているかもしれません（試し）。足首の硬さが関わることがあります。');
+      c.push('※ かかとを床につけたまま、ゆっくりしゃがんでもらうと比べやすくなります。');
+    }
+    if (id === 'squatFront') {
+      const val = (k) => (m.rows.find(r => r[0].startsWith(k)) || [0, NaN])[1];
+      [['右膝', val('右膝')], ['左膝', val('左膝')]].forEach(([n, t]) => {
+        if (t >= 10) c.push(n + 'が内へ入る傾向があります（くるぶしより内・目安）。');
+        else if (t <= -10) c.push(n + 'が外へ開く傾向があります（目安）。');
+      });
+      if (Math.abs(val('右膝')) < 10 && Math.abs(val('左膝')) < 10) c.push('膝はほぼつま先の向きに沿って曲がっています（目安）。');
+      const sh = val('腰の左右');
+      if (Math.abs(sh) >= 10) c.push('しゃがんだ時に、腰がお客様の' + (sh > 0 ? '右' : '左') + 'へずれています。反対の脚をかばっているかもしれません（目安）。');
+      c.push('※ 足を腰幅に開き、つま先を正面に向けてもらうと比べやすくなります。');
     }
     if (isNeck(id)) c.push('※ 肩や上半身が一緒に動くと数値が変わります。首だけ動かしてもらってください。');
     if (id === 'rotR' || id === 'rotL' || id === 'neckRotR' || id === 'neckRotL') c.push('※ ねじりはカメラ1台の推定のため、ぶれが大きい参考値です。');
@@ -1462,6 +1521,8 @@
     if (id === 'banzaiSide') return v.arm.slice(0, 3).concat(v.arm[4]);
     if (id === 'flex' || id === 'ext') return [v.arm[0], v.arm[3], v.arm[4], v.arm[4] === 24 ? 28 : 27];
     if (id === 'bendR' || id === 'bendL') return [11, 12, 23, 24];
+    if (id === 'squatSide') return [v.arm[0], v.arm[4], v.arm[4] + 2, v.arm[4] + 4];
+    if (id === 'squatFront') return [11, 12, 23, 24, 25, 26, 27, 28];
     if (id === 'kettai') return [11, 12, 15, 16, 23, 24];
     if (id === 'keppatsu' || id === 'banzaiFront') return [7, 8, 11, 12, 13, 14, 15, 16, 23, 24];
     return [11, 12, 13, 14, 15, 16, 23, 24];
