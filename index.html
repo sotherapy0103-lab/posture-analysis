@@ -7,10 +7,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <!-- iPhone でホーム画面に追加したとき、Safari とは別のアプリとして開く -->
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="姿勢分析">
+<meta name="apple-mobile-web-app-title" content="姿見">
 <link rel="apple-touch-icon" href="icon.png">
 <link rel="icon" type="image/png" href="icon.png">
-<title>姿勢分析（院内用）</title>
+<title>姿見 -Sugatami- 姿勢分析</title>
 <style>
   body{font-family:"Yu Gothic UI","Meiryo",sans-serif;margin:0;background:#f4f6f5;color:#222}
   header{background:#2f4f4f;color:#fff;padding:12px 16px}
@@ -98,7 +98,7 @@
 </style>
 </head>
 <body>
-<header><h1>姿勢分析（院内用）</h1></header>
+<header><h1>姿見 -Sugatami- <span style="font-size:12px;font-weight:normal;margin-left:6px;opacity:.85">姿勢分析</span></h1></header>
 <main>
   <div id="safariNote" class="warn" hidden>今はSafariの画面で開いています。Safariでは、しばらく開かないと記録が消えることがあります。共有ボタン（□に↑）→「ホーム画面に追加」でアイコンを作り、そこから開いてください。なお、Safariで撮った記録はアイコンの方には出ません（「控えを書き出す」「控えを読み込む」で移せます）。</div>
   <div id="backupNote" class="warn" hidden><span id="backupText"></span><br>
@@ -2434,7 +2434,7 @@
       if (!count) { backupEl.textContent = '書き出す記録がありません。'; return; }
       const d = new Date();
       const stamp = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
-      const name = '姿勢分析の控え_' + stamp + '.json';
+      const name = '姿見の控え_' + stamp + '.json';
       const out = new File([JSON.stringify({ app: 'posture-analysis', version: 1, clients: data })], name, { type: 'application/json' });
       const done = () => {
         backupEl.textContent = count + '件の控えを書き出しました。保存先を確かめてください。';
