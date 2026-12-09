@@ -1558,7 +1558,9 @@
       return;
     }
     const tiltText = (t) => deg(Math.abs(t)) + '°' + (Math.abs(t) >= 0.5 ? ' ' + lowSide(t, m.view) + '下がり' : '');
-    const ls = p(LM.L_SH), rs = p(LM.R_SH), lh = p(LM.L_HIP), rh = p(LM.R_HIP);
+    const ls = p(LM.L_SH), rs = p(LM.R_SH);
+    const cs = crestView(m.view) ? crestShift(lm) : { x: 0, y: 0 }; // 骨盤の線は腸骨稜の高さに引く
+    const lh = { x: (lm[LM.L_HIP].x + cs.x) * W, y: (lm[LM.L_HIP].y + cs.y) * H }, rh = { x: (lm[LM.R_HIP].x + cs.x) * W, y: (lm[LM.R_HIP].y + cs.y) * H };
     const le = p(LM.L_EAR), re = p(LM.R_EAR);
     const hipC = { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 };
     const earC = { x: (le.x + re.x) / 2, y: (le.y + re.y) / 2 };
@@ -1698,11 +1700,23 @@
   }
   // 画面に映る大きさに対する、絵の大きさの倍率（指でつまむ範囲を画面の大きさで決めるため）
   const clamp01 = (v) => Math.min(1, Math.max(0, v));
+  // 腰の点：読み取りは股関節のあたりに付く。姿勢の正面・後ろでは、腸骨稜（腰骨の上のふち）の高さに上げて見せる。
+  // 左右の点を同じだけ動かすので、骨盤の傾きの角度は変わらない（膝の向きは股関節の点のまま測る）
+  const CREST = 0.18; // 股関節から肩へ向かう胴の長さの割合
+  const crestView = (view) => { const v = VIEWS[view]; return !!v && !v.side && !v.supine && !v.motion && !v.face && !v.faceSide && !v.hrv; };
+  function crestShift(lm) {
+    return { x: ((lm[11].x + lm[12].x) - (lm[23].x + lm[24].x)) / 2 * CREST, y: ((lm[11].y + lm[12].y) - (lm[23].y + lm[24].y)) / 2 * CREST };
+  }
+  function handleXY(lm, i, W, H, view) {
+    let x = lm[i].x, y = lm[i].y;
+    if ((i === 23 || i === 24) && crestView(view)) { const o = crestShift(lm); x += o.x; y += o.y; }
+    return { x: clamp01(x) * W, y: clamp01(y) * H };
+  }
   function pxScale() { const r = view.getBoundingClientRect(); return r.width ? view.width / r.width : 1; }
   function drawHandles(lm, W, H, ids) {
-    const k = pxScale(), sel = editing ? editing.sel : null;
+    const k = pxScale(), sel = editing ? editing.sel : null, hv = editing ? editing.m.view : null;
     ids.forEach((i) => {
-      const q = { x: clamp01(lm[i].x) * W, y: clamp01(lm[i].y) * H }; // 画面の外と読まれた点は、画面の端に出してつまめるようにする
+      const q = handleXY(lm, i, W, H, hv); // 画面の外と読まれた点は、画面の端に出してつまめるようにする
       const on = i === sel;
       ctx.lineWidth = (on ? 4 : 3) * k;
       ctx.strokeStyle = on ? '#ff4d6d' : '#ffd54a';
@@ -1714,7 +1728,7 @@
   // 拡大鏡：選んだ点のまわりを3倍にして、指のかからぬ隅に出す（十字の真ん中が点の位置）
   function drawLoupe(lm, W, H, i, k) {
     if (!shot || !shot.img) return;
-    const p = { x: clamp01(lm[i].x) * W, y: clamp01(lm[i].y) * H }, R = 75 * k, Z = 3, m = 12 * k;
+    const p = handleXY(lm, i, W, H, editing ? editing.m.view : null), R = 75 * k, Z = 3, m = 12 * k;
     const cx = p.x < W / 2 ? W - R - m : R + m;
     const cy = p.y < R * 2 + m * 2 ? H - R - m : R + m;
     const sw = R * 2 / Z;
@@ -1782,14 +1796,14 @@
     const q = toCanvas(e), W = view.width, H = view.height, reach = 60 * pxScale();
     let best = null, bestD = reach;
     editIds(editing.m.view).forEach((i) => {
-      const d = Math.hypot(clamp01(editing.lm[i].x) * W - q.x, clamp01(editing.lm[i].y) * H - q.y);
+      const h = handleXY(editing.lm, i, W, H, editing.m.view), d = Math.hypot(h.x - q.x, h.y - q.y);
       if (d < bestD) { best = i; bestD = d; }
     });
     if (best === null) return;
     editing.drag = best;
     editing.sel = best;
     // 点は指の下へ飛ばさず、指を動かした分の半分だけ動かす（細かく合わせやすく）
-    editing.from = { q: q, x: clamp01(editing.lm[best].x), y: clamp01(editing.lm[best].y) };
+    editing.from = { q: q, x: editing.lm[best].x, y: editing.lm[best].y };
     showTools();
     editPaint(false);
     try { view.setPointerCapture(e.pointerId); } catch (err) { /* 指が画面の外へ出ても続けるためのもの。使えなくても動かせる */ }
@@ -1798,8 +1812,8 @@
   view.addEventListener('pointermove', (e) => {
     if (!editing || editing.drag === null) return;
     const q = toCanvas(e), p = editing.lm[editing.drag], f = editing.from, slow = 0.5;
-    p.x = clamp01(f.x + (q.x - f.q.x) * slow / view.width);
-    p.y = clamp01(f.y + (q.y - f.q.y) * slow / view.height);
+    p.x = f.x + (q.x - f.q.x) * slow / view.width;
+    p.y = f.y + (q.y - f.q.y) * slow / view.height;
     p.visibility = 1; // 手で置いた点は「見えている」とみなす
     editing.moved = true;
     editPaint(true);
@@ -1857,8 +1871,8 @@
   document.querySelectorAll('[data-nudge]').forEach((b) => b.addEventListener('click', () => {
     if (!editing || editing.sel === null || editing.sel === undefined) return;
     const [dx, dy] = b.dataset.nudge.split(',').map(Number), p = editing.lm[editing.sel];
-    p.x = clamp01(clamp01(p.x) + dx / view.width);
-    p.y = clamp01(clamp01(p.y) + dy / view.height);
+    p.x += dx / view.width;
+    p.y += dy / view.height;
     p.visibility = 1;
     editing.moved = true;
     editPaint(true);
@@ -1873,7 +1887,7 @@
     nb.hidden = !hasSel;
     if (hasSel) document.getElementById('nudgeName').textContent = '選んだ点：' + (/[左右]/.test(POINT_NAMES[editing.sel] || '') ? 'お客様の' : '') + (POINT_NAMES[editing.sel] || '点') + '（矢印で1画素ずつ動きます）';
     document.getElementById('stopCamBtn').hidden = !(source === 'camera' && running);
-    document.getElementById('tripodTip').hidden = !(tv && tiltMatters(currentView) && !isHrv({ view: currentView })) || (source === 'camera' && running); // カメラで映している間は出さない（撮る前だけ）
+    document.getElementById('tripodTip').hidden = !(tv && tiltMatters(currentView) && !isHrv({ view: currentView })) || (source === 'camera' && running && !frozen); // カメラで映している最中だけ出さない（撮った後・止めた時は出す）
     const canEdit = !!(frozen && shot && shownRecord && shownRecord.date === shot.date && editIds(shownRecord.m.view).length);
     const v = VIEWS[currentView];
     // 動きの検査の時だけ、カメラ開始の横に出す。カメラで映している間だけ押せる
@@ -3817,6 +3831,7 @@
   renderHistory();
   renderNames();
   checkBackup();
+  showTools(); // 開いた時から撮影のコツを出す
 })();
 </script>
 <div id="termsGate" hidden style="position:fixed;inset:0;z-index:9999;background:rgba(20,40,40,.96);display:none;align-items:center;justify-content:center;padding:16px">
