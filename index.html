@@ -1328,7 +1328,7 @@
     if (!v.side) {
       const m = {
         view: currentView, sit: sitting, looksSide, unclear: unclearOf(lm, [11, 12, 23, 24]),
-        shoulderTilt: angleDeg(ls, rs), hipTilt: angleDeg(lh, rh)
+        shoulderTilt: angleDeg(ls, rs), hipTilt: lm[CL] && lm[CR] ? angleDeg(p(CL), p(CR)) : angleDeg(lh, rh) // 骨盤＝腸骨稜の点（手で置いた時）
       };
       // 立位は膝の向き（O脚・X脚）も測る。膝から下が見えない時は測らない
       if (!sitting) {
@@ -1575,7 +1575,8 @@
     const tiltText = (t) => Math.abs(t) < 1.5 ? 'ほぼ水平' : deg(Math.abs(t)) + '° ' + lowSide(t, m.view) + '下がり';
     const ls = p(LM.L_SH), rs = p(LM.R_SH);
     const cs = crestView(m.view) ? crestShift(lm) : { x: 0, y: 0 }; // 骨盤の線は腸骨稜の高さに引く
-    const lh = { x: (lm[LM.L_HIP].x + cs.x) * W, y: (lm[LM.L_HIP].y + cs.y) * H }, rh = { x: (lm[LM.R_HIP].x + cs.x) * W, y: (lm[LM.R_HIP].y + cs.y) * H };
+    const crestPts = crestView(m.view) && lm[CL] && lm[CR];
+    const lh = crestPts ? p(CL) : { x: (lm[LM.L_HIP].x + cs.x) * W, y: (lm[LM.L_HIP].y + cs.y) * H }, rh = crestPts ? p(CR) : { x: (lm[LM.R_HIP].x + cs.x) * W, y: (lm[LM.R_HIP].y + cs.y) * H };
     const le = p(LM.L_EAR), re = p(LM.R_EAR);
     const hipC = { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 };
     const earC = { x: (le.x + re.x) / 2, y: (le.y + re.y) / 2 };
@@ -1699,7 +1700,7 @@
   function editIds(viewId) {
     const v = VIEWS[viewId];
     if (!v || v.face || v.faceSide || v.hrv) return [];
-    if (!v.motion) return v.side ? v.ids : v.supine ? [7, 8, 11, 12, 23, 24] : [7, 8, 11, 12, 23, 24, 25, 26, 27, 28]; // 正面・後ろは膝の向きも測るため、膝と足首も直せる
+    if (!v.motion) return v.side ? v.ids : v.supine ? [7, 8, 11, 12, 23, 24] : [7, 8, 11, 12, CL, CR, 23, 24, 25, 26, 27, 28]; // 正面・後ろは腸骨稜と、膝の向きのための股関節・膝・足首も直せる
     const id = v.motion;
     if (/rot/i.test(id)) return [];
     if (id === 'neckFlex' || id === 'neckExt') return v.dir === 1 ? [8, 5, 12, 24] : [7, 2, 11, 23];
@@ -1722,9 +1723,18 @@
   function crestShift(lm) {
     return { x: ((lm[11].x + lm[12].x) - (lm[23].x + lm[24].x)) / 2 * CREST, y: ((lm[11].y + lm[12].y) - (lm[23].y + lm[24].y)) / 2 * CREST };
   }
+  // 腸骨稜の点は、股関節の点（23・24）とは別に 33・34 として持つ（膝の向きは股関節、骨盤の傾きは腸骨稜で測る）
+  const CL = 33, CR = 34;
+  function withCrest(lm, view) {
+    if (!lm || !crestView(view) || (lm[CL] && lm[CR])) return lm;
+    const o = crestShift(lm), out = lm.map(q => q && Object.assign({}, q));
+    out[CL] = { x: lm[23].x + o.x, y: lm[23].y + o.y, visibility: lm[23].visibility };
+    out[CR] = { x: lm[24].x + o.x, y: lm[24].y + o.y, visibility: lm[24].visibility };
+    return out;
+  }
   function handleXY(lm, i, W, H, view) {
     let x = lm[i].x, y = lm[i].y;
-    if ((i === 23 || i === 24) && crestView(view)) { const o = crestShift(lm); x += o.x; y += o.y; }
+    if ((i === 23 || i === 24) && crestView(view) && !(lm[CL] && lm[CR])) { const o = crestShift(lm); x += o.x; y += o.y; }
     return { x: clamp01(x) * W, y: clamp01(y) * H };
   }
   function pxScale() { const r = view.getBoundingClientRect(); return r.width ? view.width / r.width : 1; }
@@ -1734,8 +1744,9 @@
       const q = handleXY(lm, i, W, H, hv); // 画面の外と読まれた点は、画面の端に出してつまめるようにする
       const on = i === sel;
       ctx.lineWidth = (on ? 4 : 3) * k;
-      ctx.strokeStyle = on ? '#ff4d6d' : '#ffd54a';
-      ctx.fillStyle = on ? 'rgba(255,77,109,0.2)' : 'rgba(255,213,74,0.25)';
+      const joint = (i === 23 || i === 24) && lm[CL]; // 股関節は膝の線と同じ桃色、腸骨稜などは黄色
+      ctx.strokeStyle = on ? '#ff4d6d' : joint ? '#ff9ad5' : '#ffd54a';
+      ctx.fillStyle = on ? 'rgba(255,77,109,0.2)' : joint ? 'rgba(255,154,213,0.25)' : 'rgba(255,213,74,0.25)';
       ctx.beginPath(); ctx.arc(q.x, q.y, 14 * k, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     });
     if (sel !== null && sel !== undefined && lm[sel]) drawLoupe(lm, W, H, sel, k);
@@ -1761,7 +1772,7 @@
     ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
   }
   const POINT_NAMES = { 0: '鼻', 7: '左耳', 8: '右耳', 11: '左の肩（肩峰）', 12: '右の肩（肩峰）', 13: '左ひじ', 14: '右ひじ', 15: '左手首', 16: '右手首',
-    23: '左の腰（腸骨稜）', 24: '右の腰（腸骨稜）', 25: '左膝', 26: '右膝', 27: '左足首', 28: '右足首' };
+    23: '左の股関節', 24: '右の股関節', 33: '左の腰（腸骨稜）', 34: '右の腰（腸骨稜）', 25: '左膝', 26: '右膝', 27: '左足首', 28: '右足首' };
   // 記録した時の向き・座位で数値を出し直す
   function recompute(lm, world, base, W, H) {
     const cv = currentView, si = sitting;
@@ -1789,7 +1800,7 @@
     try { lm = await heavyRead([c]); } catch (e) { lm = null; } finally { waiting(false); }
     if (!lm) return null;
     lm = lm.map(p => Object.assign({}, p));
-    ALIGN_POSE.forEach((id, k) => { const a = rec.al[k]; if (a && lm[id]) { lm[id].x = a[0]; lm[id].y = a[1]; if (a[2] != null) lm[id].visibility = a[2]; } });
+    ALIGN_POSE.forEach((id, k) => { const a = rec.al[k]; if (a && (lm[id] || id === CL || id === CR)) { lm[id] = Object.assign(lm[id] || {}, { x: a[0], y: a[1] }); if (a[2] != null) lm[id].visibility = a[2]; } });
     return { name: nameEl.value.trim(), date: rec.date, img: c, lm: lm, world: null, hz: { d: typeof rec.m.levelled === 'number' ? rec.m.levelled : 0, t: rec.m.phoneTilt } };
   }
   async function startEdit() {
@@ -1814,7 +1825,7 @@
       view.parentElement.style.setProperty('--ar', W / H);
     }
     editing = {
-      lm: shot.lm.map(p => Object.assign({}, p)), m: shownRecord.m, moved: false,
+      lm: withCrest(shot.lm.map(p => p && Object.assign({}, p)), shownRecord.m.view), m: shownRecord.m, moved: false,
       list: await getList(shot.name), drag: null, sel: null
     };
     view.classList.add('editing');
@@ -2485,7 +2496,7 @@
 
   // ---- 前後の写真を自動でそろえる ----
   // 大きさと位置だけをそろえる。傾きは姿勢の違いそのものなので回さない
-  const ALIGN_POSE = [0, 7, 8, 11, 12, 23, 24, 25, 26, 27, 28]; // 鼻・耳・肩・腰・膝・足首（腕は動きの検査で動くので使わない）
+  const ALIGN_POSE = [0, 7, 8, 11, 12, 23, 24, 25, 26, 27, 28, 33, 34]; // 鼻・耳・肩・股関節・膝・足首・腸骨稜（33・34は手で置いた点。腕は動きの検査で動くので使わない）
   const ALIGN_FACE = [10, 152, 33, 263, 133, 362, 1, 234, 454, 61, 291]; // 額・あご先・目尻目頭・鼻先・頬の端・口の端
   function alignPts(lm, face) {
     if (!lm) return null;
@@ -2593,7 +2604,8 @@
     const ls = P(11), rs = P(12), lh = P(23), rh = P(24);
     if (!ls || !rs || !lh || !rh) return;
     const ox = CREST * ((ls[0] + rs[0]) / 2 - (lh[0] + rh[0]) / 2), oy = CREST * ((ls[1] + rs[1]) / 2 - (lh[1] + rh[1]) / 2);
-    const A = at(ls), B = at(rs), C = at([lh[0] + ox, lh[1] + oy]), D = at([rh[0] + ox, rh[1] + oy]);
+    const cl = P(CL), cr = P(CR);
+    const A = at(ls), B = at(rs), C = cl && cr ? at(cl) : at([lh[0] + ox, lh[1] + oy]), D = cl && cr ? at(cr) : at([rh[0] + ox, rh[1] + oy]);
     const lw = Math.max(2, H * 0.006), fs = Math.round(Math.max(14, H * 0.034));
     const side = (t) => Math.abs(t) < 1.5 ? 'ほぼ水平' : deg(Math.abs(t)) + '° ' + lowSide(t, m.view) + '下がり';
     const one = (p, q, color, text, dy) => {
