@@ -2167,7 +2167,8 @@
     return b;
   }
   // 胸の線（横向き）：胸の前の輪郭を、上・中ほど・いちばん高い所・下ぶくらみ・下の付け根の5点でなぞる。
-  // 大きさは出さない。前後の写真を並べて形を見比べるためのもの（5点は手で直せる）
+  // アンダーより少し下の6点目まで引いて、線が胸の下で途切れて見えないようにする。
+  // 大きさは出さない。前後の写真を並べて形を見比べるためのもの（点は手で直せる）
   function bustLine(mk, sh, hip, dir) {
     const at = (t) => {
       const c = lerp(sh, hip, t), run = runAt(mk, c.y, c.x);
@@ -2183,7 +2184,10 @@
     const under = pick(top.t + 0.06, top.t + 0.2, (a, q) => a.f < q.f), start = at(Math.max(0, top.t - 0.18));
     if (!under || !start) return null;
     const pts = [start, at((start.t + top.t) / 2), top, at((top.t + under.t) / 2), under];
-    return pts.every(Boolean) ? pts.map(q => [q.x / mk.w, q.y / mk.h]) : null;
+    if (!pts.every(Boolean)) return null;
+    const tail = at(under.t + 0.09);
+    if (tail) pts.push(tail);
+    return pts.map(q => [q.x / mk.w, q.y / mk.h]);
   }
   // 点を通るなめらかな線。前の写真(dashed)は点線にして、後の写真と見分ける
   function drawCurveLine(g, pts, width, dashed) {
@@ -2201,6 +2205,28 @@
     g.strokeStyle = 'rgba(0,0,0,0.55)'; g.lineWidth = width * 1.8; path();
     g.strokeStyle = '#ff7aa8'; g.lineWidth = width; path();
     g.restore();
+  }
+
+  // 胸の線と、トップ（3点目）・アンダー（5点目）の高さの水平線。点を直せば水平線も一緒に動く
+  function drawBust(g, pts, width, dashed) {
+    const W = g.canvas.width, H = g.canvas.height, front = pts[2].x >= pts[0].x;
+    const fs = Math.round(Math.max(13, H * 0.028)), lw = Math.max(1.5, width * 0.5);
+    g.save();
+    [[pts[2], 'トップ'], [pts[4], 'アンダー']].forEach(([p, text]) => {
+      g.setLineDash(dashed ? [width * 2.5, width * 2] : []);
+      [['rgba(0,0,0,0.5)', lw * 2.2], ['#ff7aa8', lw]].forEach(([color, w]) => {
+        g.strokeStyle = color; g.lineWidth = w;
+        g.beginPath(); g.moveTo(0, p.y); g.lineTo(W, p.y); g.stroke();
+      });
+      g.setLineDash([]);
+      g.font = 'bold ' + fs + 'px "Yu Gothic UI", Meiryo, sans-serif';
+      g.textAlign = front ? 'right' : 'left'; g.textBaseline = 'bottom';
+      const x = front ? W - fs * 0.4 : fs * 0.4, y = p.y - lw * 2;
+      g.lineWidth = fs * 0.22; g.strokeStyle = 'rgba(0,0,0,0.8)'; g.strokeText(text, x, y);
+      g.fillStyle = '#ff7aa8'; g.fillText(text, x, y);
+    });
+    g.restore();
+    drawCurveLine(g, pts, width, dashed);
   }
 
   // あご下（横顔）：あご先から首への輪郭の角の開き具合と、くぼみの深さ
@@ -2260,7 +2286,7 @@
       drawLine(a, c, s[4], 5);
       drawDot(a, s[4]); drawDot(c, s[4]);
     });
-    if (m.beauty.bust) drawCurveLine(ctx, m.beauty.bust.map(q => ({ x: q[0] * W, y: q[1] * H })), 5, false);
+    if (m.beauty.bust) drawBust(ctx, m.beauty.bust.map(q => ({ x: q[0] * W, y: q[1] * H })), Math.max(5, H * 0.006), false);
   }
 
   // 美容の線（ピンクなど）の端も、点を直す画面で動かせる。点の番号は BB から（線ごとに2つ）
@@ -2292,7 +2318,7 @@
   function beautyComments(m) {
     if (!m.beauty) return [];
     const c = (m.beauty.notes || []).slice();
-    if (m.beauty.bust) c.push('胸の線（ピンク）は、大きさの数値ではなく、前後の写真で形を見比べるためのものです。「点を直す」で輪郭に合わせてください。');
+    if (m.beauty.bust) c.push('胸の線と、トップ・アンダーの水平線（ピンク）は、大きさの数値ではなく、前後の写真で形と高さを見比べるためのものです。「点を直す」で輪郭に合わせると、水平線も一緒に動きます。');
     if (m.beauty.rows && m.beauty.rows.length) {
       c.push(VIEWS[m.view].face ? '顔の幅・あごの幅を、目尻の間の長さとの比で記録しました。'
         : VIEWS[m.view].faceSide ? 'あご下の線を、横顔の輪郭から記録しました（試し）。'
@@ -2729,7 +2755,7 @@
   // そろえた写真に、記録した点（手で直した点）から肩と骨盤の線と角度を描く。正面・後ろの姿勢だけ
   function tiltLines(g, rec, at, H, dashed) {
     const m = rec && rec.m, al = rec && rec.al;
-    if (m && m.beauty && m.beauty.bust) drawCurveLine(g, m.beauty.bust.map(at), Math.max(3, H * 0.01), dashed);
+    if (m && m.beauty && m.beauty.bust) drawBust(g, m.beauty.bust.map(at), Math.max(3, H * 0.01), dashed);
     if (!m || !al || !crestView(m.view) || typeof m.shoulderTilt !== 'number' || typeof m.hipTilt !== 'number') return;
     const P = (i) => al[ALIGN_POSE.indexOf(i)];
     const ls = P(11), rs = P(12), lh = P(23), rh = P(24);
