@@ -3051,7 +3051,7 @@
       compareEl.innerHTML = html +
         '<div class="photos">' + photo(before, '前') + photo(after, '後') + '</div>' +
         (canAlign ? '<div class="aligned" data-align></div>' : '') +
-        '<table><tr><th>' + escapeHtml(viewLabel(after.m)) + '</th><th>前</th><th>後</th></tr>' +
+        (!rowsOf(after.m).length ? '' : '<table><tr><th>' + escapeHtml(viewLabel(after.m)) + '</th><th>前</th><th>後</th></tr>' +
         rowsOf(after.m).map((r) => {
           const o = sameRow(old, r);
           if (o === null) return '<tr><td>' + escapeHtml(withNorm(r[0])) + '</td><td>—</td><td>' + r[1].toFixed(r[2]) + escapeHtml(r[3]) + '</td></tr>';
@@ -3061,7 +3061,7 @@
           return '<tr><td>' + escapeHtml(withNorm(r[0])) + '</td><td>' + o.toFixed(r[2]) + escapeHtml(r[3]) + '</td><td>' +
             r[1].toFixed(r[2]) + escapeHtml(r[3]) + '（' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + '）' + mark + '</td></tr>';
         }).join('') +
-        '</table><p class="note">' + (isHrv(after.m) ? '※ 時間帯・食事・眠り・測る前の過ごし方でも数値が動くため、同じ条件で測ると比べやすくなります。' : '※ 撮る距離や立ち位置が違うと数値が動くため、同じ条件で撮ると比べやすくなります。写真から測る角度には約±2°の誤差があり、2°以内の差は「誤差の範囲」、5°以上の差は「確かな変化」の目安です。') + '</p>';
+        '</table><p class="note">' + (isHrv(after.m) ? '※ 時間帯・食事・眠り・測る前の過ごし方でも数値が動くため、同じ条件で測ると比べやすくなります。' : '※ 撮る距離や立ち位置が違うと数値が動くため、同じ条件で撮ると比べやすくなります。写真から測る角度には約±2°の誤差があり、2°以内の差は「誤差の範囲」、5°以上の差は「確かな変化」の目安です。') + '</p>');
       bind();
       const box = compareEl.querySelector('[data-align]');
       if (box) showAligned(box, before, after);
@@ -3947,7 +3947,7 @@
     $id('postures').hidden = !!(VIEWS[currentView].face || VIEWS[currentView].faceSide || VIEWS[currentView].supine || hrvMode);
     const bg = $id('beautyGuide'), showBg = mode === 'posture' && !hrvMode && beautyOn(currentView) && BEAUTY_GUIDE[currentView];
     bg.hidden = !showBg;
-    if (showBg) bg.textContent = BEAUTY_GUIDE[currentView] + BEAUTY_NOTE;
+    if (showBg) bg.textContent = BEAUTY_GUIDE[currentView] + (VIEWS[currentView].bust ? '' : BEAUTY_NOTE);
     latest = null; // 前の向きの解析結果を記録しない
     if (hrvMode) { showTools(); return; }
     if (running || photoCanvas) resume();
@@ -3996,7 +3996,7 @@
     postureButtons.forEach(x => x.classList.toggle('sel', x === b));
     const bg = $id('beautyGuide'), showBg = mode === 'posture' && beautyOn(currentView) && BEAUTY_GUIDE[currentView];
     bg.hidden = !showBg;
-    if (showBg) bg.textContent = BEAUTY_GUIDE[currentView] + BEAUTY_NOTE;
+    if (showBg) bg.textContent = BEAUTY_GUIDE[currentView] + (VIEWS[currentView].bust ? '' : BEAUTY_NOTE);
     latest = null;
     if (running || photoCanvas) resume();
   }));
