@@ -2308,10 +2308,16 @@
     const fwd = (y) => { const run = runAt(mk, y, ear.x); return run ? { x: dir > 0 ? run.r : run.l, y: run.y } : null; };
     const F = (q) => (q.x - ear.x) * dir;
     const low = Math.min(sh.y, mk.h - 1), u = Math.max(4, Math.abs(mouth.y - nose.y));
-    let chin = null;
+    // あご先：横顔は唇のほうが前に出るので「いちばん前」では選ばない。
+    // 口から下をたどり、輪郭が首の方へ大きく引っ込むまでの間で、いちばん「前の下」にある点を取る
+    let chin = null, front = -Infinity, best = -Infinity;
     for (let y = mouth.y; y <= Math.min(mouth.y + u * 4, low); y++) {
       const q = fwd(y);
-      if (q && (!chin || F(q) > F(chin))) chin = q;
+      if (!q) continue;
+      if (F(q) < front - face * 0.28) break;
+      front = Math.max(front, F(q));
+      const score = F(q) + (q.y - mouth.y) * 0.8;
+      if (score > best) { best = score; chin = q; }
     }
     if (!chin) { b.notes.push('※ あごの輪郭を読み取れませんでした。'); return b; }
     const neck = fwd(chin.y + (low - chin.y) * 0.65);
@@ -2322,7 +2328,7 @@
     const L = Math.hypot(neck.x - chin.x, neck.y - chin.y) || 1;
     let corner = null, depth = 0;
     pts.forEach((q) => {
-      const d = ((neck.x - chin.x) * (q.y - chin.y) - (neck.y - chin.y) * (q.x - chin.x)) / L * -dir; // 奥へ＋
+      const d = ((neck.x - chin.x) * (q.y - chin.y) - (neck.y - chin.y) * (q.x - chin.x)) / L * dir; // 奥へ＋
       if (d > depth) { depth = d; corner = q; }
     });
     if (!corner) { b.notes.push('※ あご下の角を読み取れませんでした。'); return b; }
@@ -2337,7 +2343,7 @@
     let ang = Math.abs(a1 - a2) * 180 / Math.PI;
     if (ang > 180) ang = 360 - ang;
     const L = Math.hypot(neck.x - chin.x, neck.y - chin.y) || 1;
-    const depth = ((neck.x - chin.x) * (corner.y - chin.y) - (neck.y - chin.y) * (corner.x - chin.x)) / L * -b.dir; // 奥へ＋
+    const depth = ((neck.x - chin.x) * (corner.y - chin.y) - (neck.y - chin.y) * (corner.x - chin.x)) / L * b.dir; // 奥へ＋
     b.rows = [['あご下の角度（あご先〜首・試し）', ang, 0, '°'], ['あご下のくぼみの深さ（耳〜鼻の長さ比・試し）', depth / b.face * 100, 1, '％']];
     b.segs = [b.chin[0].concat(b.chin[1], '#ff7aa8'), b.chin[1].concat(b.chin[2], '#ff7aa8')];
     return b;
