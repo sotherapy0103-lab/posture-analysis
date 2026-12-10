@@ -1739,7 +1739,7 @@
   ghostBtn.addEventListener('click', () => { ghostLevel = (ghostLevel + 1) % GHOST.length; showTools(); });
 
   // ---- 点を手で直す ----
-  // 向き・検査ごとに、数値に使う点だけをつまめるようにする。顔・横とねじり（奥行きの推定）は直せない
+  // 向き・検査ごとに、数値に使う点だけをつまめるようにする。ねじり（奥行きの推定）は直せない
   function editIds(viewId) {
     const v = VIEWS[viewId];
     if (!v || v.faceSide || v.hrv) return [];
@@ -1764,7 +1764,7 @@
     10: '額の上の端', 234: '右の頬の端', 454: '左の頬の端', 172: '右のえら', 397: '左のえら' };
   const isFaceView = (viewId) => !!(VIEWS[viewId] && VIEWS[viewId].face);
   // 胸の横の一枚は数値の点が無いが、胸の線の点は直せる
-  const canMovePoints = (viewId) => editIds(viewId).length > 0 || !!(VIEWS[viewId] && VIEWS[viewId].bust);
+  const canMovePoints = (viewId) => editIds(viewId).length > 0 || !!(VIEWS[viewId] && (VIEWS[viewId].bust || VIEWS[viewId].faceSide)); // 顔・横はあご下の線の点
   // 画面に映る大きさに対する、絵の大きさの倍率（指でつまむ範囲を画面の大きさで決めるため）
   const clamp01 = (v) => Math.min(1, Math.max(0, v));
   // 腰の点：読み取りは股関節のあたりに付く。姿勢の正面・後ろでは、腸骨稜（腰骨の上のふち）の高さに上げて見せる。
@@ -1872,7 +1872,7 @@
     } else ALIGN_POSE.forEach((id, k) => { const a = rec.al[k]; if (a && (lm[id] || id === CL || id === CR)) { lm[id] = Object.assign(lm[id] || {}, { x: a[0], y: a[1] }); if (a[2] != null) lm[id].visibility = a[2]; } });
     return { name: nameEl.value.trim(), date: rec.date, img: c, lm: lm, world: null, hz: { d: typeof rec.m.levelled === 'number' ? rec.m.levelled : 0, t: rec.m.phoneTilt } };
   }
-  const pointName = (i) => editing && isFaceView(editing.m.view) ? FACE_NAMES[i] || '点' : i >= BU ? '胸の線の点（美容の計測）' : i >= BB ? '線の端（美容の計測）' : POINT_NAMES[i] || '点';
+  const pointName = (i) => editing && isFaceView(editing.m.view) ? FACE_NAMES[i] || '点' : i >= CH ? ['あご先', 'あご下の角', '首の点'][i - CH] + '（美容の計測）' : i >= BU ? '胸の線の点（美容の計測）' : i >= BB ? '線の端（美容の計測）' : POINT_NAMES[i] || '点';
   async function startEdit() {
     // 写真を読み込んで、まだ記録していない時は、先に記録してから直す
     if (source === 'photo' && photoCanvas && !frozen && latest) {
@@ -2326,12 +2326,20 @@
       if (d > depth) { depth = d; corner = q; }
     });
     if (!corner) { b.notes.push('※ あご下の角を読み取れませんでした。'); return b; }
+    const n = (q) => [q.x / mk.w, q.y / mk.h];
+    b.chin = [n(chin), n(corner), n(neck)]; b.face = face; b.dir = dir;
+    return chinFrom(b);
+  }
+  // あご先・角・首の3点から、角度とくぼみの深さと線を出す
+  function chinFrom(b) {
+    const [mw, mh] = b.dim, [chin, corner, neck] = b.chin.map(q => ({ x: q[0] * mw, y: q[1] * mh }));
     const a1 = Math.atan2(chin.y - corner.y, chin.x - corner.x), a2 = Math.atan2(neck.y - corner.y, neck.x - corner.x);
     let ang = Math.abs(a1 - a2) * 180 / Math.PI;
     if (ang > 180) ang = 360 - ang;
-    b.rows.push(['あご下の角度（あご先〜首・試し）', ang, 0, '°'], ['あご下のくぼみの深さ（耳〜鼻の長さ比・試し）', depth / face * 100, 1, '％']);
-    const n = (q) => [q.x / mk.w, q.y / mk.h];
-    b.segs.push(n(chin).concat(n(corner), '#ff7aa8'), n(corner).concat(n(neck), '#ff7aa8'));
+    const L = Math.hypot(neck.x - chin.x, neck.y - chin.y) || 1;
+    const depth = ((neck.x - chin.x) * (corner.y - chin.y) - (neck.y - chin.y) * (corner.x - chin.x)) / L * -b.dir; // 奥へ＋
+    b.rows = [['あご下の角度（あご先〜首・試し）', ang, 0, '°'], ['あご下のくぼみの深さ（耳〜鼻の長さ比・試し）', depth / b.face * 100, 1, '％']];
+    b.segs = [b.chin[0].concat(b.chin[1], '#ff7aa8'), b.chin[1].concat(b.chin[2], '#ff7aa8')];
     return b;
   }
 
@@ -2360,11 +2368,13 @@
   }
 
   // 美容の線（ピンクなど）の端も、点を直す画面で動かせる。点の番号は BB から（線ごとに2つ）
-  const BB = 40, BU = 70; // BU＝胸の線の点（上から5つ）
+  const BB = 40, BU = 70, CH = 80; // BU＝胸の線の点（上から順）、CH＝あご下の点（あご先・角・首）
   const beautyIds = (m) => (m && m.beauty && m.beauty.calc && m.beauty.segs ? m.beauty.segs.flatMap((_, k) => [BB + 2 * k, BB + 2 * k + 1]) : [])
-    .concat(m && m.beauty && m.beauty.bust ? m.beauty.bust.map((_, k) => BU + k) : []);
+    .concat(m && m.beauty && m.beauty.bust ? m.beauty.bust.map((_, k) => BU + k) : [])
+    .concat(m && m.beauty && m.beauty.chin ? [CH, CH + 1, CH + 2] : []);
   function beautyToLm(lm, m) {
     beautyIds(m).forEach((id) => {
+      if (id >= CH) { const q = m.beauty.chin[id - CH]; lm[id] = { x: q[0], y: q[1], visibility: 1 }; return; }
       if (id >= BU) { const q = m.beauty.bust[id - BU]; lm[id] = { x: q[0], y: q[1], visibility: 1 }; return; }
       const sg = m.beauty.segs[(id - BB) >> 1], e = (id - BB) & 1; lm[id] = { x: sg[e * 2], y: sg[e * 2 + 1], visibility: 1 };
     });
@@ -2372,6 +2382,7 @@
   }
   // 動かした端から、線と数値を出し直す（元の記録は書き換えず、新しい入れ物を返す）
   function beautyFromLm(b, lm) {
+    if (b && b.chin) return chinFrom(Object.assign({}, b, { chin: b.chin.map((q, k) => lm[CH + k] ? [lm[CH + k].x, lm[CH + k].y] : q) }));
     if (!b || !b.calc || !b.dim) return b;
     const [mw, mh] = b.dim;
     const segs = b.segs.map((sg, k) => { const a = lm[BB + 2 * k], c = lm[BB + 2 * k + 1]; return a && c ? [a.x, a.y, c.x, c.y, sg[4]] : sg; });
