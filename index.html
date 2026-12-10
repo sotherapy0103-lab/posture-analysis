@@ -2060,10 +2060,20 @@
   async function bodyMask(img) {
     waiting(true);
     try {
+      // 横幅が8の倍数でない写真は、切り抜きの部品が止まることがあるため、少し縮めてから渡す
+      if (img.width % 8) {
+        const c = document.createElement('canvas'); c.width = img.width - img.width % 8; c.height = img.height;
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); img = c;
+      }
       const r = (await segTask()).detect(img);
       const mk = r.segmentationMasks && r.segmentationMasks[0], lm = r.landmarks && r.landmarks[0];
       const out = mk && lm ? { w: mk.width, h: mk.height, d: new Float32Array(mk.getAsFloat32Array()), lm: lm } : null;
       (r.segmentationMasks || []).forEach(x => x.close());
+      if (out) { // 輪郭を縁に吸い寄せるための、写真の色
+        const c = document.createElement('canvas'); c.width = out.w; c.height = out.h;
+        const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0, out.w, out.h);
+        out.px = g.getImageData(0, 0, out.w, out.h).data;
+      }
       return out;
     } finally { waiting(false); }
   }
@@ -2168,13 +2178,49 @@
     if (bust) b.bust = bust; else b.notes.push('※ 胸の輪郭を読み取れませんでした。頭からみぞおちの下まで、真横から撮ってください。');
     return b;
   }
+  // 胸の輪郭は、人の形の切り抜きだけだと体の外へふくらむことがある。胸の前の背景が無地なら、
+  // 外側から内へたどって、背景の色と変わる所（体の縁）に吸い寄せる。背景が込み入っている行は切り抜きのまま
+  function snapRow(mk, y, x, dir) {
+    const run = runAt(mk, y, x);
+    if (!run) return null;
+    const edge = dir > 0 ? run.r : run.l, d = mk.px;
+    if (!d) return edge;
+    const W = mk.w, row = run.y * W * 4;
+    const col = (k) => { // 前へ k 画素の所の色（3画素の平均）。画面の外なら null
+      const q = edge + k * dir;
+      if (q < 1 || q > W - 2) return null;
+      return [0, 1, 2].map(c => (d[row + (q - 1) * 4 + c] + d[row + q * 4 + c] + d[row + (q + 1) * 4 + c]) / 3);
+    };
+    const bg = [];
+    for (let k = Math.round(W * 0.04); k <= Math.round(W * 0.12); k++) { const c = col(k); if (c) bg.push(c); }
+    if (bg.length < 8) return edge;
+    const mean = [0, 1, 2].map(c => bg.reduce((a, v) => a + v[c], 0) / bg.length);
+    const dist = (c) => Math.hypot(c[0] - mean[0], c[1] - mean[1], c[2] - mean[2]);
+    const sd = Math.sqrt(bg.reduce((a, v) => a + dist(v) ** 2, 0) / bg.length);
+    if (sd > 18) return edge;
+    const th = Math.max(26, sd * 4);
+    let n = 0;
+    for (let k = Math.round(W * 0.04); k >= -Math.round(W * 0.12); k--) {
+      const c = col(k);
+      n = c && dist(c) > th ? n + 1 : 0;
+      if (n >= 5) return edge + (k + 4) * dir;
+    }
+    return edge;
+  }
+  // 前後の数行の真ん中の値を使い、一行だけの飛びを消す
+  function bustEdge(mk, y, x, dir) {
+    const v = [];
+    for (let k = -6; k <= 6; k += 2) { const e = snapRow(mk, y + k, x, dir); if (e !== null) v.push(e); }
+    return v.length ? v.sort((a, b) => a - b)[v.length >> 1] : null;
+  }
+
   // 胸の線（横向き）：胸の前の輪郭を、上・中ほど・いちばん高い所・下ぶくらみ・下の付け根の5点でなぞる。
   // アンダーより少し下の6点目まで引いて、線が胸の下で途切れて見えないようにする。
   // 大きさは出さない。前後の写真を並べて形を見比べるためのもの（点は手で直せる）
   function bustLine(mk, sh, hip, dir) {
     const at = (t) => {
-      const c = lerp(sh, hip, t), run = runAt(mk, c.y, c.x);
-      return run ? { t: t, x: dir > 0 ? run.r : run.l, y: run.y, f: ((dir > 0 ? run.r : run.l) - c.x) * dir } : null;
+      const c = lerp(sh, hip, t), x = bustEdge(mk, c.y, c.x, dir);
+      return x === null ? null : { t: t, x: x, y: Math.round(c.y), f: (x - c.x) * dir };
     };
     const pick = (from, to, better) => {
       let q = null;
@@ -2184,7 +2230,7 @@
     const top = pick(0.12, 0.42, (a, q) => a.f > q.f);
     if (!top) return null;
     const under = pick(top.t + 0.06, top.t + 0.2, (a, q) => a.f < q.f), start = at(Math.max(0, top.t - 0.18));
-    if (!under || !start) return null;
+    if (!under || !start || under.y > mk.h * 0.95) return null; // アンダーが画面の下端に当たる＝胸の下まで写っていない
     const pts = [start, at((start.t + top.t) / 2), top, at((top.t + under.t) / 2), under];
     if (!pts.every(Boolean)) return null;
     const tail = at(under.t + 0.09);
