@@ -140,6 +140,7 @@
       <button type="button" data-view="left">左側面</button>
       <button type="button" data-view="face">顔</button>
       <button type="button" data-view="faceSide" hidden>顔・横<small>あご下・試し</small></button>
+      <button type="button" data-view="bust" hidden>胸・横<small>バストアップ</small></button>
       <button type="button" data-view="supine">仰向け<small>頭側から・試し</small></button>
     </div>
     <p id="beautyGuide" class="note beautyGuide" hidden></p>
@@ -341,6 +342,7 @@
     left: { label: '左側面', side: true, dir: -1, ids: [7, 11, 23, 25, 27] },
     face: { label: '顔', face: true },
     faceSide: { label: '顔・横（あご下）', faceSide: true },
+    bust: { label: '胸・横（バストアップ）', faceSide: true, bust: true }, // 点や数値の扱いは顔・横と同じ。描くのは胸の線だけ
     supine: { label: '仰向け（頭側から）', supine: true },
     hrv: { label: '自律神経（指の脈）', hrv: true },
     hrvOrth: { label: '自律神経（寝る→立つ）', hrv: true, orth: true }
@@ -458,6 +460,7 @@
     if (v.motion) return (sitting ? '（座位）' : '') + MOTIONS[v.motion].guide + (isNeck(v.motion) ? '腰から頭まで入るように映してください。' : '全身が入るように映してください。') +
       '「②動きを測る」なら止める必要はなく、6秒間で一番大きく動いた所と曲線を残します。';
     if (VIEWS[currentView].face) return '解析中です。顔を正面から大きく映してください。';
+    if (VIEWS[currentView].bust) return '解析中です。お客様に真横を向いてもらい、頭からみぞおちの下までを大きく映してください。';
     if (VIEWS[currentView].faceSide) return '解析中です。お客様に真横を向いてもらい、頭のてっぺんから肩までを大きく映してください。';
     if (VIEWS[currentView].supine) return '解析中です。' + SUPINE_GUIDE;
     return sitting
@@ -2026,19 +2029,20 @@
   // 写真には物差しが写らないので、長さはすべて体の中の長さとの比で出す（センチではない）
   const USE_KEY = 'posture-use';
   let useKind = localStorage.getItem(USE_KEY) || 'seitai'; // seitai＝整体、biyou＝美容、both＝両方
-  const BEAUTY_VIEWS = ['front', 'right', 'left', 'face', 'faceSide'];
+  const BEAUTY_VIEWS = ['front', 'right', 'left', 'face', 'faceSide', 'bust'];
   function beautyOn(view) {
     if (useKind === 'seitai' || !BEAUTY_VIEWS.includes(view)) return view === 'faceSide';
-    return view === 'face' || view === 'faceSide' || !sitting;
+    return view === 'face' || view === 'faceSide' || view === 'bust' || !sitting;
   }
   const needsMask = (m) => beautyOn(m.view) && !VIEWS[m.view].face && !m.sit;
   const BEAUTY_GUIDE = {
     front: '【美容の計測：くびれ・脚】服はめくるか、体に沿う服で撮ります（ズボンのふちを腸骨稜に上げた姿勢の一枚とは別に、ズボンを低めに履いて撮ると、くびれの輪郭が出ます）。腕は体から少し離し（脇の隙間が見えるように）、足は肩幅に開いて、つま先を正面へ。息は自然に吐いたところで止めます。毎回、同じ服・同じ時間帯でそろえてください。',
-    right: '【美容の計測：胸の線・お腹】服はめくるか、体に沿う服で撮ります（紙ブラジャーなどは毎回同じ物で）。腕は胸やお腹にかからないよう、体の少し後ろに自然に下ろします（胸は張らない）。息は自然に吐いたところで止め、お腹に力を入れたり引っ込めたりしないでもらいます。毎回、同じ服・同じ時間帯でそろえてください。',
+    right: '【美容の計測：お腹】服はめくるか、体に沿う服で撮ります。腕は胸の前で組みます（お腹にかからぬ高さで）。息は自然に吐いたところで止め、お腹に力を入れたり引っ込めたりしないでもらいます。毎回、同じ服・同じ時間帯でそろえてください。',
     face: '【美容の計測：小顔】髪を耳にかけ、前髪を上げます。表情はゆるめ、口は軽く閉じます。まっすぐ正面を向き、あごを上げ下げしないでもらいます。',
     faceSide: '【美容の計測：あご下・試し】髪は後ろにまとめ、首元の開いた服で撮ります。真横を向き、目線はまっすぐ前（あごを上げ下げしない）。肩の力を抜いてもらいます。'
   };
   BEAUTY_GUIDE.left = BEAUTY_GUIDE.right;
+  BEAUTY_GUIDE.bust = '【美容の計測：胸の線】胸の横からの専用の一枚です。体に沿う服か紙ブラジャーで撮ります（毎回同じ物で）。真横を向き、頭からみぞおちの下までを大きく映します。腕は胸にかからないよう、体の少し後ろに自然に下ろします（胸は張らない）。息は自然に吐いたところで止めます。';
   const BEAUTY_NOTE = '数値は体の長さとの比（目安）で、センチではありません。';
 
   // 人の形の切り抜き（骨格の読み取りと同じ部品で、写真一枚から）
@@ -2086,12 +2090,11 @@
     const vis = (i) => !unclearOf(lm, [i]);
     const b = { rows: [], segs: [], notes: [], calc: [], dim: [mk.w, mk.h] }; // calc＝行ごとの出し方（線を手で直した時に出し直すため）
     const v = VIEWS[m.view];
+    if (v.bust) return bustBeauty(lm, mk, P, b);
     if (v.faceSide) { delete b.calc; return chinBeauty(lm, mk, P, vis, b); }
     if (v.side) {
       // お腹：肩〜腰の下半分で、胴がいちばん厚い所
       const sh = P(v.ids[1]), hip = P(v.ids[2]), torso = Math.hypot(sh.x - hip.x, sh.y - hip.y) || 1;
-      const bust = bustLine(mk, sh, hip, v.dir);
-      if (bust) b.bust = bust; else b.notes.push('※ 胸の輪郭を読み取れませんでした。');
       let best = null;
       for (let t = 0.5; t <= 1.0001; t += 0.01) {
         const c = lerp(sh, hip, t), run = runAt(mk, c.y, c.x);
@@ -2103,7 +2106,7 @@
         ['お腹の前への出（肩と腰を結ぶ線から・胴の長さ比）', (front - best.c.x) * v.dir / torso * 100, 1, '％']);
       b.calc.push({ t: 'w', s: b.segs.length, ref: torso }, { t: 'pro', s: b.segs.length, end: v.dir > 0 ? 2 : 0, ax: best.c.x, dir: v.dir, ref: torso });
       b.segs.push(segOf(best.run, mk, '#ff7aa8'));
-      if (best.run.w / torso > 0.9) b.notes.push('※ 腕がお腹にかかっているかもしれません。腕は体の少し後ろに下ろして撮ってください。');
+      if (best.run.w / torso > 0.9) b.notes.push('※ 腕がお腹にかかっているかもしれません。腕は胸の前で組んで撮ってください。');
       return b;
     }
     // 正面：くびれ（胴のいちばん細い所）と腰の幅、脚の太さ
@@ -2154,6 +2157,15 @@
     return b;
   }
 
+  // 胸の横の一枚：腰が写らないので、耳から肩までの長さを物差しにして胸を探す範囲を決める
+  function bustBeauty(lm, mk, P, b) {
+    const earId = (lm[7].visibility || 0) >= (lm[8].visibility || 0) ? 7 : 8;
+    const ear = P(earId), sh = P(earId === 7 ? 11 : 12), dir = Math.sign(P(0).x - ear.x) || 1;
+    const len = Math.hypot(sh.x - ear.x, sh.y - ear.y) * 2.7 || 1;
+    const bust = bustLine(mk, sh, { x: sh.x, y: sh.y + len }, dir);
+    if (bust) b.bust = bust; else b.notes.push('※ 胸の輪郭を読み取れませんでした。頭からみぞおちの下まで、真横から撮ってください。');
+    return b;
+  }
   // 胸の線（横向き）：胸の前の輪郭を、上・中ほど・いちばん高い所・下ぶくらみ・下の付け根の5点でなぞる。
   // 大きさは出さない。前後の写真を並べて形を見比べるためのもの（5点は手で直せる）
   function bustLine(mk, sh, hip, dir) {
@@ -2280,11 +2292,11 @@
   function beautyComments(m) {
     if (!m.beauty) return [];
     const c = (m.beauty.notes || []).slice();
+    if (m.beauty.bust) c.push('胸の線（ピンク）は、大きさの数値ではなく、前後の写真で形を見比べるためのものです。「点を直す」で輪郭に合わせてください。');
     if (m.beauty.rows && m.beauty.rows.length) {
       c.push(VIEWS[m.view].face ? '顔の幅・あごの幅を、目尻の間の長さとの比で記録しました。'
         : VIEWS[m.view].faceSide ? 'あご下の線を、横顔の輪郭から記録しました（試し）。'
         : '体の線を、体の長さとの比で記録しました。');
-      if (m.beauty.bust) c.push('胸の線（ピンク）は、大きさの数値ではなく、前後の写真で形を見比べるためのものです。「点を直す」で輪郭に合わせてください。');
       c.push('※ ' + BEAUTY_NOTE + '同じ服・同じ息の状態で撮ると、前回と比べやすくなります。');
     }
     return c;
@@ -2297,13 +2309,14 @@
     document.querySelector('[data-mode="motion"]').hidden = biyou;
     ['back', 'supine'].forEach(k => { document.querySelector('[data-view="' + k + '"]').hidden = biyou; });
     document.querySelector('[data-view="faceSide"]').hidden = seitai;
+    document.querySelector('[data-view="bust"]').hidden = seitai;
     document.querySelector('#postures [data-sit="1"]').hidden = biyou;
     document.getElementById('useNote').textContent = seitai ? '姿勢・動きの検査・自律神経を使います。'
       : biyou ? '姿勢（正面・横・顔・顔の横）に、お腹・くびれ・脚・あご下・小顔の計測が加わります。自律神経も使えます。'
       : '整体の検査すべてに、美容の計測（お腹・くびれ・脚・あご下・小顔）が加わります。';
     let changed = false;
     if (biyou && mode === 'motion') { mode = 'posture'; changed = true; }
-    if (biyou && ['back', 'supine'].includes(postureView) || seitai && postureView === 'faceSide') { postureView = 'front'; changed = true; }
+    if (biyou && ['back', 'supine'].includes(postureView) || seitai && (postureView === 'faceSide' || postureView === 'bust')) { postureView = 'front'; changed = true; }
     if (biyou && sitting) { sitting = false; changed = true; }
     if (changed) {
       document.querySelectorAll('#modes button').forEach(x => x.classList.toggle('sel', x.dataset.mode === mode));
@@ -2691,6 +2704,7 @@
     x0 -= px; x1 += px;
     y0 -= h * (face ? 0.7 : pad + 0.2); y1 += h * (face ? 0.55 : 0.08); // 顔は頭の上と首まで入れる
     x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(ib.width, x1); y1 = Math.min(ib.height, y1);
+    if (VIEWS[viewOf(after.m)].bust) { x0 = 0; y0 = 0; x1 = ib.width; y1 = ib.height; }
     const k = Math.min(3, 900 / (y1 - y0));
     const W = Math.round((x1 - x0) * k), H = Math.round((y1 - y0) * k);
     // adj＝指で合わせた分（ds＝倍率、dx・dy＝画面の幅・高さに対するずらし）。画面の真ん中を中心に大きさを変える
@@ -2715,7 +2729,7 @@
   // そろえた写真に、記録した点（手で直した点）から肩と骨盤の線と角度を描く。正面・後ろの姿勢だけ
   function tiltLines(g, rec, at, H, dashed) {
     const m = rec && rec.m, al = rec && rec.al;
-    if (m && m.beauty && m.beauty.bust) drawCurveLine(g, m.beauty.bust.map(at), Math.max(2, H * 0.006), dashed);
+    if (m && m.beauty && m.beauty.bust) drawCurveLine(g, m.beauty.bust.map(at), Math.max(3, H * 0.01), dashed);
     if (!m || !al || !crestView(m.view) || typeof m.shoulderTilt !== 'number' || typeof m.hipTilt !== 'number') return;
     const P = (i) => al[ALIGN_POSE.indexOf(i)];
     const ls = P(11), rs = P(12), lh = P(23), rh = P(24);
