@@ -1739,10 +1739,11 @@
   ghostBtn.addEventListener('click', () => { ghostLevel = (ghostLevel + 1) % GHOST.length; showTools(); });
 
   // ---- 点を手で直す ----
-  // 向き・検査ごとに、数値に使う点だけをつまめるようにする。顔とねじり（奥行きの推定）は直せない
+  // 向き・検査ごとに、数値に使う点だけをつまめるようにする。顔・横とねじり（奥行きの推定）は直せない
   function editIds(viewId) {
     const v = VIEWS[viewId];
-    if (!v || v.face || v.faceSide || v.hrv) return [];
+    if (!v || v.faceSide || v.hrv) return [];
+    if (v.face) return useKind === 'seitai' ? FACE_EDIT : FACE_EDIT.concat(FACE_EDIT_BEAUTY);
     if (!v.motion) return v.side ? v.ids : v.supine ? [7, 8, 11, 12, 23, 24] : [7, 8, 11, 12, CL, CR, 23, 24, 25, 26, 27, 28]; // 正面・後ろは腸骨稜と、膝の向きのための股関節・膝・足首も直せる
     const id = v.motion;
     if (/rot/i.test(id)) return [];
@@ -1757,6 +1758,11 @@
     if (id === 'keppatsu' || id === 'banzaiFront') return [7, 8, 11, 12, 13, 14, 15, 16, 23, 24];
     return [11, 12, 13, 14, 15, 16, 23, 24];
   }
+  // 顔の点（番号は顔の読み取りのもの。左右はお客様から見て）
+  const FACE_EDIT = [33, 263, 105, 334, 61, 291, 152], FACE_EDIT_BEAUTY = [10, 234, 454, 172, 397];
+  const FACE_NAMES = { 33: '右の目尻', 263: '左の目尻', 105: '右の眉', 334: '左の眉', 61: '右の口角', 291: '左の口角', 152: 'あご先',
+    10: '額の上の端', 234: '右の頬の端', 454: '左の頬の端', 172: '右のえら', 397: '左のえら' };
+  const isFaceView = (viewId) => !!(VIEWS[viewId] && VIEWS[viewId].face);
   // 胸の横の一枚は数値の点が無いが、胸の線の点は直せる
   const canMovePoints = (viewId) => editIds(viewId).length > 0 || !!(VIEWS[viewId] && VIEWS[viewId].bust);
   // 画面に映る大きさに対する、絵の大きさの倍率（指でつまむ範囲を画面の大きさで決めるため）
@@ -1790,10 +1796,11 @@
       const on = i === sel;
       ctx.lineWidth = (on ? 4 : 3) * k;
       const joint = (i === 23 || i === 24) && lm[CL]; // 股関節は膝の線と同じ桃色、腸骨稜などは黄色
-      const bsg = i >= BU ? [0, 0, 0, 0, '#ff7aa8'] : i >= BB && editing && editing.m.beauty ? editing.m.beauty.segs[(i - BB) >> 1] : null; // 美容の線の端は、その線の色の小さめの丸
+      const face = hv && isFaceView(hv); // 顔は点が近いので小さい丸にする
+      const bsg = face ? null : i >= BU ? [0, 0, 0, 0, '#ff7aa8'] : i >= BB && editing && editing.m.beauty ? editing.m.beauty.segs[(i - BB) >> 1] : null; // 美容の線の端は、その線の色の小さめの丸
       ctx.strokeStyle = on ? '#ff4d6d' : bsg ? bsg[4] : joint ? '#ff9ad5' : '#ffd54a';
       ctx.fillStyle = on ? 'rgba(255,77,109,0.2)' : bsg ? 'rgba(255,255,255,0.15)' : joint ? 'rgba(255,154,213,0.25)' : 'rgba(255,213,74,0.25)';
-      ctx.beginPath(); ctx.arc(q.x, q.y, (bsg ? 10 : 14) * k, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.arc(q.x, q.y, (bsg ? 10 : face ? 8 : 14) * k, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     });
     if (sel !== null && sel !== undefined && lm[sel]) drawLoupe(lm, W, H, sel, k);
   }
@@ -1830,10 +1837,20 @@
       if (base.sway) m.sway = base.sway;
       if (base.fromPhoto) m.fromPhoto = true;
       if (base.precise) m.precise = true;
-      if (base.beauty) m.beauty = beautyFromLm(base.beauty, lm); // 美容の線は、手で動かした端から出し直す（動かさなければそのまま）
+      if (base.beauty) m.beauty = isFaceView(base.view) ? faceBeauty(lm, W, H) : beautyFromLm(base.beauty, lm); // 美容の線は、手で動かした端から出し直す（動かさなければそのまま）
       m.edited = true;
       return m;
     } finally { currentView = cv; sitting = si; }
+  }
+  // 記録の写真から顔の点を読み直す
+  let faceStillP = null;
+  async function faceStill(c) {
+    if (!faceStillP) {
+      faceStillP = loadBase().then(({ v, files }) => v.FaceLandmarker.createFromOptions(files,
+        { baseOptions: { modelAssetPath: MODELS + FACE_MODEL }, runningMode: 'IMAGE', numFaces: 1 })).catch((e) => { faceStillP = null; throw e; });
+    }
+    const r = (await faceStillP).detect(c);
+    return (r.faceLandmarks && r.faceLandmarks[0]) || null;
   }
   const editBtn = document.getElementById('editBtn');
   const editDone = document.getElementById('editDone'), editCancel = document.getElementById('editCancel');
@@ -1845,13 +1862,17 @@
     c.getContext('2d').drawImage(img, 0, 0);
     let lm = null;
     waiting(true);
-    try { lm = await heavyRead([c]); } catch (e) { lm = null; } finally { waiting(false); }
+    const face = isFaceView(viewOf(rec.m));
+    try { lm = face ? await faceStill(c) : await heavyRead([c]); } catch (e) { lm = null; } finally { waiting(false); }
     if (!lm) return null;
     lm = lm.map(p => Object.assign({}, p));
-    ALIGN_POSE.forEach((id, k) => { const a = rec.al[k]; if (a && (lm[id] || id === CL || id === CR)) { lm[id] = Object.assign(lm[id] || {}, { x: a[0], y: a[1] }); if (a[2] != null) lm[id].visibility = a[2]; } });
+    if (face) { // 前に手で直した点を戻す
+      ALIGN_FACE.forEach((id, k) => { const a = rec.al[k]; if (a && lm[id]) { lm[id].x = a[0]; lm[id].y = a[1]; } });
+      Object.entries(rec.m.fx || {}).forEach(([id, a]) => { if (lm[id]) { lm[id].x = a[0]; lm[id].y = a[1]; } });
+    } else ALIGN_POSE.forEach((id, k) => { const a = rec.al[k]; if (a && (lm[id] || id === CL || id === CR)) { lm[id] = Object.assign(lm[id] || {}, { x: a[0], y: a[1] }); if (a[2] != null) lm[id].visibility = a[2]; } });
     return { name: nameEl.value.trim(), date: rec.date, img: c, lm: lm, world: null, hz: { d: typeof rec.m.levelled === 'number' ? rec.m.levelled : 0, t: rec.m.phoneTilt } };
   }
-  const pointName = (i) => i >= BU ? '胸の線の点（美容の計測）' : i >= BB ? '線の端（美容の計測）' : POINT_NAMES[i] || '点';
+  const pointName = (i) => editing && isFaceView(editing.m.view) ? FACE_NAMES[i] || '点' : i >= BU ? '胸の線の点（美容の計測）' : i >= BB ? '線の端（美容の計測）' : POINT_NAMES[i] || '点';
   async function startEdit() {
     // 写真を読み込んで、まだ記録していない時は、先に記録してから直す
     if (source === 'photo' && photoCanvas && !frozen && latest) {
@@ -1880,7 +1901,7 @@
     view.classList.add('editing');
     showTools();
     editPaint(false);
-    statusEl.textContent = '黄色の丸か、その少し下を指で触って動かすと、点を直せます（点は指の動きの半分だけ動き、隅の拡大鏡で位置を確かめられます）。合わせる所は、肩＝肩峰、腰の黄色＝腸骨稜（腰骨の上のふち・骨盤の傾き）、桃色＝股関節（膝の向き）、膝・足首＝見た目の中心です。美容の線（ピンク・紫など）は、色の付いた小さい丸で、体の輪郭に合わせられます（胸の線は上から順の丸。3つ目がトップ、5つ目がアンダーの高さ）。触った点は、画像の下の矢印で1画素ずつ動かせます。終わったら「直し終える」を押してください。';
+    statusEl.textContent = isFaceView(shownRecord.m.view) ? '黄色の丸か、その少し下を指で触って動かすと、点を直せます（点は指の動きの半分だけ動き、隅の拡大鏡で位置を確かめられます）。合わせる所は、目尻・眉の山の下・口角・あご先です（美容では、額の上の端・頬の端・えらも）。触った点は、画像の下の矢印で1画素ずつ動かせます。終わったら「直し終える」を押してください。' : '黄色の丸か、その少し下を指で触って動かすと、点を直せます（点は指の動きの半分だけ動き、隅の拡大鏡で位置を確かめられます）。合わせる所は、肩＝肩峰、腰の黄色＝腸骨稜（腰骨の上のふち・骨盤の傾き）、桃色＝股関節（膝の向き）、膝・足首＝見た目の中心です。美容の線（ピンク・紫など）は、色の付いた小さい丸で、体の輪郭に合わせられます（胸の線は上から順の丸。3つ目がトップ、5つ目がアンダーの高さ）。触った点は、画像の下の矢印で1画素ずつ動かせます。終わったら「直し終える」を押してください。';
   }
   function editPaint(recalc) {
     const W = view.width, H = view.height;
@@ -1940,6 +1961,7 @@
       rec = list.find(r => r.date === shot.date);
       if (!rec) throw new Error('記録が見つかりません');
       if (!m.beauty && rec.m.beauty) m.beauty = rec.m.beauty; // 体の輪郭の数値は点を直しても変わらない
+      if (isFaceView(viewOf(m))) m.fx = Object.fromEntries(editIds(viewOf(m)).map(i => [i, [editing.lm[i].x, editing.lm[i].y]]));
       rec.m = m;
       rec.comments = makeComments(m, list, new Date(rec.date));
       rec.thumb = thumb;
