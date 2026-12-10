@@ -1757,6 +1757,8 @@
     if (id === 'keppatsu' || id === 'banzaiFront') return [7, 8, 11, 12, 13, 14, 15, 16, 23, 24];
     return [11, 12, 13, 14, 15, 16, 23, 24];
   }
+  // 胸の横の一枚は数値の点が無いが、胸の線の点は直せる
+  const canMovePoints = (viewId) => editIds(viewId).length > 0 || !!(VIEWS[viewId] && VIEWS[viewId].bust);
   // 画面に映る大きさに対する、絵の大きさの倍率（指でつまむ範囲を画面の大きさで決めるため）
   const clamp01 = (v) => Math.min(1, Math.max(0, v));
   // 腰の点：読み取りは股関節のあたりに付く。姿勢の正面・後ろでは、腸骨稜（腰骨の上のふち）の高さに上げて見せる。
@@ -1878,7 +1880,7 @@
     view.classList.add('editing');
     showTools();
     editPaint(false);
-    statusEl.textContent = '黄色の丸か、その少し下を指で触って動かすと、点を直せます（点は指の動きの半分だけ動き、隅の拡大鏡で位置を確かめられます）。合わせる所は、肩＝肩峰、腰の黄色＝腸骨稜（腰骨の上のふち・骨盤の傾き）、桃色＝股関節（膝の向き）、膝・足首＝見た目の中心です。美容の線（ピンク・紫など）は、色の付いた小さい丸で、体の輪郭に合わせられます（胸の線は上から5つの丸）。触った点は、画像の下の矢印で1画素ずつ動かせます。終わったら「直し終える」を押してください。';
+    statusEl.textContent = '黄色の丸か、その少し下を指で触って動かすと、点を直せます（点は指の動きの半分だけ動き、隅の拡大鏡で位置を確かめられます）。合わせる所は、肩＝肩峰、腰の黄色＝腸骨稜（腰骨の上のふち・骨盤の傾き）、桃色＝股関節（膝の向き）、膝・足首＝見た目の中心です。美容の線（ピンク・紫など）は、色の付いた小さい丸で、体の輪郭に合わせられます（胸の線は上から順の丸。3つ目がトップ、5つ目がアンダーの高さ）。触った点は、画像の下の矢印で1画素ずつ動かせます。終わったら「直し終える」を押してください。';
   }
   function editPaint(recalc) {
     const W = view.width, H = view.height;
@@ -1990,8 +1992,8 @@
     if (hasSel) document.getElementById('nudgeName').textContent = '選んだ点：' + (/[左右]/.test(pointName(editing.sel)) ? 'お客様の' : '') + pointName(editing.sel) + '（矢印で1画素ずつ動きます）';
     document.getElementById('stopCamBtn').hidden = !(source === 'camera' && running);
     document.getElementById('tripodTip').hidden = !(tv && tiltMatters(currentView) && !isHrv({ view: currentView })) || (source === 'camera' && running && !frozen); // カメラで映している最中だけ出さない（撮った後・止めた時は出す）
-    const photoReady = !!(source === 'photo' && photoCanvas && !frozen && latest && editIds(currentView).length);
-    const canEdit = photoReady || !!(frozen && shownRecord && editIds(shownRecord.m.view).length && (shot && shownRecord.date === shot.date || fromRecordOk(shownRecord)));
+    const photoReady = !!(source === 'photo' && photoCanvas && !frozen && latest && canMovePoints(currentView));
+    const canEdit = photoReady || !!(frozen && shownRecord && canMovePoints(shownRecord.m.view) && (shot && shownRecord.date === shot.date || fromRecordOk(shownRecord)));
     editBtn.textContent = photoReady ? '記録して点を直す' : '点を直す';
     const v = VIEWS[currentView];
     // 動きの検査の時だけ、カメラ開始の横に出す。カメラで映している間だけ押せる
