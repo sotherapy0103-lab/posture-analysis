@@ -1181,6 +1181,24 @@
       if (Math.abs(sh) >= 10) c.push('しゃがんだ時に、腰がお客様の' + (sh > 0 ? '右' : '左') + 'へずれています。反対の脚をかばっているかもしれません（目安）。');
       c.push('※ 足を腰幅に開き、つま先を正面に向けてもらうと比べやすくなります。');
     }
+    // お客様向け：前回（同じ検査・同じ立位／座位）と比べた動きの変わり方
+    const when = day || new Date();
+    const prev = list && list.filter(r => groupOf(r.m) === groupOf(m) && r.date < when.toISOString()).pop();
+    const moved = m.rows.filter(r => swept(r) && r[3] === '°');
+    if (prev && moved.length) {
+      const pd = new Date(prev.date), same = pd.toDateString() === when.toDateString();
+      const lab = same ? 'さきほど（' + String(pd.getHours()).padStart(2, '0') + ':' + String(pd.getMinutes()).padStart(2, '0') + '）' : '前回（' + (pd.getMonth() + 1) + '/' + pd.getDate() + '）';
+      moved.forEach((r) => {
+        const o = sameRow(prev.m.rows, r);
+        if (o === null) return;
+        const name = r[0].replace(/（.*?）/g, ''), d = r[1] - o, span = '（' + o.toFixed(0) + '°→' + r[1].toFixed(0) + '°）';
+        c.push(Math.abs(d) <= 2 ? name + 'は、' + lab + 'とほぼ同じです' + span + '。'
+          : d > 0 ? name + 'が、' + lab + 'より約' + Math.abs(d).toFixed(0) + '°大きくなりました' + span + '。'
+          : name + 'が、' + lab + 'より約' + Math.abs(d).toFixed(0) + '°小さくなっています' + span + '。');
+      });
+    } else if (moved.length) {
+      c.push(moved.map(r => r[0].replace(/（.*?）/g, '') + ' ' + r[1].toFixed(0) + '°').join('、') + '。今回を基準に、次回の動きと比べます。');
+    }
     if (isNeck(id)) c.push('※ 肩や上半身が一緒に動くと数値が変わります。首だけ動かしてもらってください。');
     if (id === 'rotR' || id === 'rotL' || id === 'neckRotR' || id === 'neckRotL') c.push('※ ねじりはカメラ1台の推定のため、ぶれが大きい参考値です。');
     c.push('痛みの出る手前で止めて撮ってください。');
@@ -2819,8 +2837,9 @@
   // そろえた前後の二枚（同じ大きさの切り抜き）を作る
   async function alignedPair(before, after) {
     const mo = !!(VIEWS[viewOf(after.m)] || {}).motion; // 動きの検査は、角度の線を描いた写真のまま比べる
-    const [ia, ib] = await Promise.all([loadImage(mo ? before.thumb : before.ghost), loadImage(mo ? after.thumb : after.ghost)]);
-    const [pa, pb] = mo && before.al && after.al ? [before.al, after.al] : await Promise.all([alignOf(before, ia), alignOf(after, ib)]);
+    const lined = mo || isFaceRec(after); // 顔も、目・眉・口の線を描いた写真のまま比べる
+    const [ia, ib] = await Promise.all([loadImage(lined ? before.thumb : before.ghost), loadImage(lined ? after.thumb : after.ghost)]);
+    const [pa, pb] = lined && before.al && after.al ? [before.al, after.al] : await Promise.all([alignOf(before, ia), alignOf(after, ib)]);
     if (!pa || !pb) return null;
     const f = fitScale(pa, pb, ia.width, ia.height, ib.width, ib.height);
     if (!f) return null;
@@ -3613,16 +3632,30 @@
     if (!shownRecord) return;
     if (!nameEl.value.trim()) { alert('お名前を入れてください。'); return; }
     closeShare();
+    if ((VIEWS[viewOf(shownRecord.m)] || {}).motion) {
+      try { shownRecord.comments = makeComments(shownRecord.m, await getList(nameEl.value.trim()), new Date(shownRecord.date)); } catch (e) { /* 前の文のまま */ }
+    }
     const words = wordsOf(shownRecord);
     shareWords.value = words.join('\n');
     shareNote.textContent = shownRecord.clientWords ? '前に直したひとことを使っています。' : '';
     if (await buildShare(shownRecord, words)) sharePreview.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   });
   // 文を直したら、作り直すまで送れないようにする（古い文の画像を送らないため）
+  // 書き終えて少し待つと、自動で記録に残して画像を作り直す（押し忘れで文が残らぬように）
+  let wordsTimer = 0;
   shareWords.addEventListener('input', () => {
     const dirty = typedWords().join('\n') !== usedWords;
     shareSend.disabled = dirty;
-    shareNote.textContent = dirty ? '「画像を作り直す」を押すと、直した文が画像に入ります。' : '';
+    shareNote.textContent = dirty ? '書き終えると、少しして画像に入り、記録に残ります…' : '';
+    clearTimeout(wordsTimer);
+    if (!dirty) return;
+    const rec = shownRecord;
+    wordsTimer = setTimeout(async () => {
+      if (!rec || shownRecord !== rec || sharePreview.hidden) return;
+      const words = typedWords();
+      try { await saveWords(rec, words); } catch (e) { shareNote.textContent = '直した文を残せませんでした（' + e.message + '）。'; return; }
+      if (shownRecord === rec && await buildShare(rec, words)) shareNote.textContent = '直した文を画像に入れ、この記録に残しました。';
+    }, 1200);
   });
   document.getElementById('shareRedo').addEventListener('click', async () => {
     if (!shownRecord) return;
