@@ -252,7 +252,7 @@
       <img id="shareImg" alt="お客様に渡す画像">
       <label class="note" for="shareWords">ひとこと（お客様に見せる文。直したり書き足したりできます。一行が「・」一つになります）</label>
       <textarea id="shareWords" rows="5"></textarea>
-      <button id="shareRedo" type="button" class="sub">画像を作り直す</button>
+      <button id="shareRedo" type="button" class="sub">この文を保存する</button>
       <button id="shareReset" type="button" class="sub">自動の文に戻す</button>
       <p id="shareNote" class="note"></p>
       <button id="shareSend" type="button">LINEなどで送る・保存する</button>
@@ -3661,7 +3661,7 @@
     if (!shownRecord) return;
     const words = typedWords();
     try { await saveWords(shownRecord, words); } catch (e) { shareNote.textContent = '直した文を残せませんでした（' + e.message + '）。'; }
-    if (await buildShare(shownRecord, words)) shareNote.textContent = '直した文で作り直しました。この記録に残してあります。';
+    if (await buildShare(shownRecord, words)) shareNote.textContent = 'この文を保存し、画像にも入れました。';
   });
   document.getElementById('shareReset').addEventListener('click', async () => {
     if (!shownRecord) return;
