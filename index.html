@@ -2814,8 +2814,9 @@
   }
   // そろえた前後の二枚（同じ大きさの切り抜き）を作る
   async function alignedPair(before, after) {
-    const [ia, ib] = await Promise.all([loadImage(before.ghost), loadImage(after.ghost)]);
-    const [pa, pb] = await Promise.all([alignOf(before, ia), alignOf(after, ib)]);
+    const mo = !!(VIEWS[viewOf(after.m)] || {}).motion; // 動きの検査は、角度の線を描いた写真のまま比べる
+    const [ia, ib] = await Promise.all([loadImage(mo ? before.thumb : before.ghost), loadImage(mo ? after.thumb : after.ghost)]);
+    const [pa, pb] = mo && before.al && after.al ? [before.al, after.al] : await Promise.all([alignOf(before, ia), alignOf(after, ib)]);
     if (!pa || !pb) return null;
     const f = fitScale(pa, pb, ia.width, ia.height, ib.width, ib.height);
     if (!f) return null;
@@ -2829,7 +2830,7 @@
     x0 -= px; x1 += px;
     y0 -= h * (face ? 0.7 : pad + 0.2); y1 += h * (face ? 0.55 : 0.08); // 顔は頭の上と首まで入れる
     x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(ib.width, x1); y1 = Math.min(ib.height, y1);
-    if (VIEWS[viewOf(after.m)].bust) { x0 = 0; y0 = 0; x1 = ib.width; y1 = ib.height; }
+    if (VIEWS[viewOf(after.m)].bust || mo) { x0 = 0; y0 = 0; x1 = ib.width; y1 = ib.height; } // 動きは手の先まで切らずに入れる
     const k = Math.min(3, 900 / (y1 - y0));
     const W = Math.round((x1 - x0) * k), H = Math.round((y1 - y0) * k);
     // adj＝指で合わせた分（ds＝倍率、dx・dy＝画面の幅・高さに対するずらし）。画面の真ん中を中心に大きさを変える
@@ -2986,10 +2987,57 @@
       }
     }
     // 送る画面はボタンを押したその場で開くため、画像のファイルは先に作っておく
+    // 送る画像の下に付ける、解析結果の前後の表
+    function withTable() {
+      const rows = rowsOf(after.m), old = rowsOf(before.m);
+      if (!rows.length) return cv;
+      const W = cv.width, fs = Math.round(Math.max(16, W * 0.034)), lh = Math.round(fs * 1.75), pad = Math.round(fs * 0.8);
+      const head = Math.round(lh * 1.1), out = document.createElement('canvas');
+      const g0 = out.getContext('2d');
+      const font = (b) => (b ? 'bold ' : '') + fs + 'px "Yu Gothic UI", Meiryo, sans-serif';
+      // 長い名前は折り返す
+      const c2 = W * 0.6, c3 = W * 0.78, wrapW = c2 - pad * 2;
+      g0.font = font(false);
+      const lines = rows.map(r => {
+        const words = [...withNorm(r[0])], out2 = [];
+        let cur = '';
+        words.forEach(ch => { if (g0.measureText(cur + ch).width > wrapW && cur) { out2.push(cur); cur = ch; } else cur += ch; });
+        if (cur) out2.push(cur);
+        return out2;
+      });
+      const bodyH = lines.reduce((s, l) => s + Math.max(1, l.length) * lh, 0);
+      out.width = W; out.height = cv.height + pad + head + bodyH + Math.round(lh * 1.4);
+      const g = out.getContext('2d');
+      g.fillStyle = '#fff'; g.fillRect(0, 0, W, out.height);
+      g.drawImage(cv, 0, 0);
+      let y = cv.height + pad;
+      g.fillStyle = '#e7eef0'; g.fillRect(0, y, W, head);
+      g.fillStyle = '#234'; g.font = font(true); g.textBaseline = 'middle';
+      g.fillText(viewLabel(after.m), pad, y + head / 2);
+      g.textAlign = 'right';
+      g.fillText('前 ' + dayText(before.date), c3 - pad, y + head / 2);
+      g.fillText('後（差）', W - pad, y + head / 2);
+      y += head;
+      rows.forEach((r, i) => {
+        const o = sameRow(old, r), h = Math.max(1, lines[i].length) * lh;
+        if (i % 2) { g.fillStyle = '#f5f8f9'; g.fillRect(0, y, W, h); }
+        g.fillStyle = '#222'; g.font = font(false); g.textAlign = 'left';
+        lines[i].forEach((t, k) => g.fillText(t, pad, y + lh * (k + 0.5)));
+        g.textAlign = 'right';
+        g.fillText(o === null ? '—' : o.toFixed(r[2]) + r[3], c3 - pad, y + lh / 2);
+        const d = o === null ? null : r[1] - o;
+        g.font = font(true);
+        g.fillText(r[1].toFixed(r[2]) + r[3] + (d === null ? '' : '（' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + '）'), W - pad, y + lh / 2);
+        y += h;
+      });
+      g.textAlign = 'left'; g.font = Math.round(fs * 0.75) + 'px "Yu Gothic UI", Meiryo, sans-serif'; g.fillStyle = '#666';
+      g.fillText('※ 数値は写真から測った目安です。診断ではありません。', pad, y + lh * 0.7);
+      return out;
+    }
     function prepareFile() {
       const t = ++fileTurn;
       send.disabled = true;
-      cv.toBlob((blob) => {
+      withTable().toBlob((blob) => {
         if (t !== fileTurn || !blob) return;
         const d = new Date(after.date);
         file = new File([blob], '前後_' + d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0') + '.jpg', { type: 'image/jpeg' });
@@ -3249,6 +3297,7 @@
       img.addEventListener('click', () => {
         if (editing) cancelEdit(false);
         shownRecord = r;
+        showRecordInView(r);
         showMemoOf(r);
         closeShare();
         frozen = true; // 選んだ記録が、映像の解析で上書きされないようにする
@@ -3258,7 +3307,6 @@
         renderCompare(list, r);
         renderHistory();
         showTools();
-        if (!r.ghost && canMovePoints(r.m.view)) statusEl.textContent = 'この記録は線のない写真が残っていないため、点を直せません。';
       });
       fig.appendChild(img);
       const cap = document.createElement('figcaption');
@@ -3267,6 +3315,21 @@
       fig.appendChild(cap);
       histEl.appendChild(fig);
     });
+  }
+
+  // 選んだ記録の写真（線の入ったもの）を、上のカメラの画面に出して、画面をそこへ移す
+  async function showRecordInView(r) {
+    const stage = document.getElementById('stage');
+    stage.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    let img;
+    try { img = await loadImage(r.thumb); } catch (e) { return; }
+    if (shownRecord !== r || editing || !frozen) return;
+    view.width = img.width; view.height = img.height;
+    stage.style.aspectRatio = img.width + ' / ' + img.height;
+    stage.style.setProperty('--ar', img.width / img.height);
+    ctx.drawImage(img, 0, 0);
+    statusEl.textContent = fmtDate(r.date) + '（' + viewLabel(r.m) + '）の記録を表示しています。' +
+      (!r.ghost && canMovePoints(r.m.view) ? 'この記録は線のない写真が残っていないため、点を直せません。' : '');
   }
 
   function escapeHtml(s) {
