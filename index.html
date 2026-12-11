@@ -54,7 +54,7 @@
   .ask{background:#eef6f6;border:2px solid #2f6f6f;border-radius:10px;padding:12px 14px;margin:0 0 12px;color:#234}
   .ask .views{margin:8px 0}
   .beautyGuide{background:#fff4f7;border-left:4px solid #d0587e;padding:8px 10px;border-radius:6px;color:#5a2a3a}
-  .aligned canvas{display:block;width:auto;height:auto;max-width:100%;max-height:62vh;max-height:62svh;margin:6px auto;border-radius:6px} /* スライドしても頭が画面の外へ出ない高さ */
+  .aligned canvas{display:block;width:auto;height:auto;max-width:100%;max-height:50vh;max-height:50svh;margin:6px auto;border-radius:6px} /* スライドしても頭が画面の外へ出ない高さ */
   .aligned input[type=range]{width:100%}
   .aligned video{width:100%;max-height:70vh;border-radius:6px;display:block;margin:6px 0;background:#000}
   .aligned .seg{display:flex;gap:6px}
@@ -2875,8 +2875,36 @@
       g.fillStyle = color; g.fillText(text, x, y);
       g.textAlign = 'left';
     };
+    // 顔：両耳の真ん中から骨盤の真ん中への点線と、耳の点（撮った画面と同じ）
+    const le = P(7), re = P(8);
+    if (le && re) {
+      const E = at([(le[0] + re[0]) / 2, (le[1] + re[1]) / 2]), M = { x: (C.x + D.x) / 2, y: (C.y + D.y) / 2 };
+      g.save(); g.setLineDash([lw * 3, lw * 2.5]); g.strokeStyle = 'rgba(255,255,255,0.85)'; g.lineWidth = lw * 0.6;
+      g.beginPath(); g.moveTo(E.x, E.y); g.lineTo(M.x, M.y); g.stroke(); g.restore();
+      g.fillStyle = '#fff'; [at(le), at(re)].forEach(z => { g.beginPath(); g.arc(z.x, z.y, lw * 1.4, 0, Math.PI * 2); g.fill(); });
+    }
     one(A, B, '#00e5a8', '肩 ' + side(m.shoulderTilt), -fs * 0.6);
     one(C, D, '#ffb020', '骨盤 ' + side(m.hipTilt), fs * 1.2);
+    // 膝の向き（O脚・X脚）。正面ではお客様の右膝は画面の左、後ろでは右
+    if (typeof m.kneeR === 'number' && typeof m.kneeL === 'number') {
+      const legs = LEGS.map(l => l.map(P)).filter(l => l.every(Boolean)).sort((a, b) => a[0][0] - b[0][0]);
+      if (legs.length === 2) {
+        const kt = (t) => Math.abs(t) < 1.5 ? 'まっすぐ' : (t > 0 ? 'O ' : 'X ') + deg(Math.abs(t)) + '°';
+        legs.forEach((l, k) => {
+          const [h, kn, an] = l.map(at), isR = m.view === 'back' ? k === 1 : k === 0;
+          g.strokeStyle = '#ff9ad5'; g.lineWidth = lw; g.lineCap = 'round';
+          g.beginPath(); g.moveTo(h.x, h.y); g.lineTo(kn.x, kn.y); g.lineTo(an.x, an.y); g.stroke();
+          g.fillStyle = '#ff9ad5'; [kn, an].forEach(z => { g.beginPath(); g.arc(z.x, z.y, lw * 1.4, 0, Math.PI * 2); g.fill(); });
+          const text = (isR ? '右膝 ' : '左膝 ') + kt(isR ? m.kneeR : m.kneeL), fk = Math.round(fs * 0.8);
+          g.font = 'bold ' + fk + 'px "Yu Gothic UI", Meiryo, sans-serif';
+          g.textAlign = k === 0 ? 'right' : 'left';
+          const x = kn.x + (k === 0 ? -fk * 0.5 : fk * 0.5), y = kn.y + fk * 0.35;
+          g.lineWidth = fk * 0.22; g.strokeStyle = 'rgba(0,0,0,0.8)'; g.strokeText(text, x, y);
+          g.fillStyle = '#ff9ad5'; g.fillText(text, x, y);
+          g.textAlign = 'left';
+        });
+      }
+    }
   }
   // 指で合わせた分は、前後の組ごとにこの端末に覚えておく
   const ADJ_KEY = 'posture-align-adj';
