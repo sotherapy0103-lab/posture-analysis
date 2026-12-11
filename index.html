@@ -54,9 +54,9 @@
   .ask{background:#eef6f6;border:2px solid #2f6f6f;border-radius:10px;padding:12px 14px;margin:0 0 12px;color:#234}
   .ask .views{margin:8px 0}
   .beautyGuide{background:#fff4f7;border-left:4px solid #d0587e;padding:8px 10px;border-radius:6px;color:#5a2a3a}
-  .aligned canvas{width:100%;border-radius:6px;display:block;margin:6px 0}
+  .aligned canvas{display:block;width:auto;height:auto;max-width:100%;max-height:62vh;max-height:62svh;margin:6px auto;border-radius:6px} /* スライドしても頭が画面の外へ出ない高さ */
   .aligned input[type=range]{width:100%}
-  .aligned video{width:100%;border-radius:6px;display:block;margin:6px 0;background:#000}
+  .aligned video{width:100%;max-height:70vh;border-radius:6px;display:block;margin:6px 0;background:#000}
   .aligned .seg{display:flex;gap:6px}
   .aligned .seg button{flex:1;margin:0;padding:8px 4px;background:#e7eef0;color:#234}
   .aligned .seg button.on{background:#1b6f74;color:#fff}
@@ -1855,7 +1855,7 @@
   const editBtn = document.getElementById('editBtn');
   const editDone = document.getElementById('editDone'), editCancel = document.getElementById('editCancel');
   // 一覧から開いた前の記録も直せるように、残した写真（線のないもの）から読み直す。手で直した点は記録の点を使う
-  const fromRecordOk = (r) => !!(r && r.ghost && r.al && r.m && !(VIEWS[viewOf(r.m)] || {}).motion);
+  const fromRecordOk = (r) => !!(r && r.ghost && r.m && !(VIEWS[viewOf(r.m)] || {}).motion);
   async function shotFromRecord(rec) {
     const img = await loadImage(rec.ghost);
     const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
@@ -1867,9 +1867,9 @@
     if (!lm) return null;
     lm = lm.map(p => Object.assign({}, p));
     if (face) { // 前に手で直した点を戻す
-      ALIGN_FACE.forEach((id, k) => { const a = rec.al[k]; if (a && lm[id]) { lm[id].x = a[0]; lm[id].y = a[1]; } });
+      ALIGN_FACE.forEach((id, k) => { const a = rec.al && rec.al[k]; if (a && lm[id]) { lm[id].x = a[0]; lm[id].y = a[1]; } });
       Object.entries(rec.m.fx || {}).forEach(([id, a]) => { if (lm[id]) { lm[id].x = a[0]; lm[id].y = a[1]; } });
-    } else ALIGN_POSE.forEach((id, k) => { const a = rec.al[k]; if (a && (lm[id] || id === CL || id === CR)) { lm[id] = Object.assign(lm[id] || {}, { x: a[0], y: a[1] }); if (a[2] != null) lm[id].visibility = a[2]; } });
+    } else ALIGN_POSE.forEach((id, k) => { const a = rec.al && rec.al[k]; if (a && (lm[id] || id === CL || id === CR)) { lm[id] = Object.assign(lm[id] || {}, { x: a[0], y: a[1] }); if (a[2] != null) lm[id].visibility = a[2]; } });
     return { name: nameEl.value.trim(), date: rec.date, img: c, lm: lm, world: null, hz: { d: typeof rec.m.levelled === 'number' ? rec.m.levelled : 0, t: rec.m.phoneTilt } };
   }
   const pointName = (i) => editing && isFaceView(editing.m.view) ? FACE_NAMES[i] || '点' : i >= CH ? ['あご先', 'あご下の角', '首の点'][i - CH] + '（美容の計測）' : i >= BU ? '胸の線の点（美容の計測）' : i >= BB ? '線の端（美容の計測）' : POINT_NAMES[i] || '点';
@@ -1894,8 +1894,20 @@
       view.parentElement.style.aspectRatio = W + ' / ' + H;
       view.parentElement.style.setProperty('--ar', W / H);
     }
+    // あご下・胸の線の点を持たない前の記録は、写真から線を作り直してから直す
+    let base = shownRecord.m;
+    const bv = VIEWS[viewOf(base)] || {}, had = base.beauty || {};
+    if (bv.faceSide && !(bv.bust ? had.bust : had.chin)) {
+      const rec = shownRecord;
+      let mk = null;
+      try { mk = await bodyMask(shot.img); } catch (e) { mk = null; }
+      if (shownRecord !== rec) return;
+      const made = mk && bodyBeauty(base, mk);
+      if (!made || !(bv.bust ? made.bust : made.chin)) { statusEl.textContent = (made && made.notes[0]) || 'この記録の写真から線を読み取れませんでした。'; return; }
+      base = Object.assign({}, base, { beauty: made });
+    }
     editing = {
-      lm: beautyToLm(withCrest(shot.lm.map(p => p && Object.assign({}, p)), shownRecord.m.view), shownRecord.m), m: shownRecord.m, moved: false,
+      base: base, lm: beautyToLm(withCrest(shot.lm.map(p => p && Object.assign({}, p)), base.view), base), m: base, moved: false,
       list: await getList(shot.name), drag: null, sel: null
     };
     view.classList.add('editing');
@@ -1905,7 +1917,7 @@
   }
   function editPaint(recalc) {
     const W = view.width, H = view.height;
-    if (recalc) editing.m = recompute(editing.lm, shot.world, shownRecord.m, W, H);
+    if (recalc) editing.m = recompute(editing.lm, shot.world, editing.base, W, H);
     paint(shot.img, editing.lm, editing.m, { ghost: false, d: shot.hz.d, t: shot.hz.t, handles: true });
     showResult(editing.m, makeComments(editing.m, editing.list, new Date(shot.date)), null);
   }
@@ -3218,6 +3230,7 @@
         renderCompare(list, r);
         renderHistory();
         showTools();
+        if (!r.ghost && canMovePoints(r.m.view)) statusEl.textContent = 'この記録は線のない写真が残っていないため、点を直せません。';
       });
       fig.appendChild(img);
       const cap = document.createElement('figcaption');
