@@ -264,6 +264,7 @@
 
     <h3>このお客様の記録</h3>
     <div id="hist" class="hist"></div>
+    <button id="sitBtn" type="button" class="sub" hidden>立位・座位を付け替える</button>
     <button id="delOneBtn" type="button" class="sub" hidden>選んだ記録を1件だけ消す</button>
     <button id="clearBtn" class="sub"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/></svg>このお客様の記録を消す</button>
 
@@ -330,7 +331,7 @@
   const commentsEl = document.getElementById('comments');
   const compareEl = document.getElementById('compare');
   const histEl = document.getElementById('hist');
-  const delOneBtn = document.getElementById('delOneBtn');
+  const delOneBtn = document.getElementById('delOneBtn'), sitBtn = document.getElementById('sitBtn');
   const clearBtn = document.getElementById('clearBtn');
 
   // ---- 撮る向き ----
@@ -2041,6 +2042,9 @@
     editDone.hidden = editCancel.hidden = !editing;
     shareBtn.hidden = !shownRecord || !!editing;
     delOneBtn.hidden = !shownRecord || !!editing;
+    // 立位・座位の付け替えは、動きの検査だけ（姿勢は座位で測り方が変わるため、撮り直す）
+    sitBtn.hidden = !shownRecord || !!editing || !(VIEWS[viewOf(shownRecord.m)] || {}).motion;
+    if (shownRecord) sitBtn.textContent = '選んだ記録（' + viewLabel(shownRecord.m) + ' ' + fmtDate(shownRecord.date) + '）を' + (shownRecord.m.sit ? '立位' : '座位') + 'に付け替える';
     if (shownRecord) delOneBtn.textContent = '選んだ記録（' + viewLabel(shownRecord.m) + ' ' + fmtDate(shownRecord.date) + '）を消す';
     if (shareBtn.hidden) closeShare();
   }
@@ -3237,7 +3241,10 @@
         (key === groupOf(cur.m) ? ' selected' : '') + '>' + escapeHtml(viewLabel(r.m)) + '</option>').join('');
       let html = '<div class="picks"><span>種類</span><select data-pick="kind">' + kindOptions + '</select>';
       if (!before) {
-        compareEl.innerHTML = html + '</div>「' + escapeHtml(viewLabel(cur.m)) + '」の記録はまだ一件です。次回から比べられます。';
+        // 同じ検査で、立位・座位だけが違う記録があれば知らせる（取り違えに気づけるように）
+        const other = list.filter(r => viewOf(r.m) === viewOf(cur.m) && !!r.m.sit !== !!cur.m.sit);
+        const hint = other.length ? '<p class="note" style="color:#8a4b00"><b>同じ検査の' + (cur.m.sit ? '立位' : '座位') + 'の記録が' + other.length + '件あります。</b>立位と座位は分けて比べます。撮り間違いの時は、取り違えた方の記録を下の「このお客様の記録」で選び、その下の「〜に付け替える」の押しボタンで直すと比べられます。</p>' : '';
+        compareEl.innerHTML = html + '</div>「' + escapeHtml(viewLabel(cur.m)) + '」の記録はまだ一件です。次回から比べられます。' + hint;
         bind();
         return;
       }
@@ -4232,6 +4239,24 @@
     showTools();
   }
   nameEl.addEventListener('change', nameChanged);
+  // 撮る時に立位・座位を取り違えた動きの記録を、付け替える
+  sitBtn.addEventListener('click', async () => {
+    const name = nameEl.value.trim(), r = shownRecord;
+    if (!name || !r || !(VIEWS[viewOf(r.m)] || {}).motion) return;
+    const to = r.m.sit ? '立位' : '座位';
+    if (!confirm('この記録（' + viewLabel(r.m) + ' ' + fmtDate(r.date) + '）を「' + to + '」に付け替えます。よろしいですか？\n（数値は変わりません。比べる相手が' + to + 'の記録になります）')) return;
+    const list = await getList(name), rec = list.find(x => x.date === r.date);
+    if (!rec) { alert('この記録が見つかりませんでした。お名前を確かめてください。'); return; }
+    if (rec.m.sit) delete rec.m.sit; else rec.m.sit = true;
+    rec.comments = makeComments(rec.m, list, new Date(rec.date));
+    await putList(name, list);
+    shownRecord = rec;
+    showResult(null, null, rec);
+    renderCompare(list, rec);
+    await renderHistory();
+    showTools();
+    statusEl.textContent = '記録を「' + to + '」に付け替えました。';
+  });
   // 選んだ記録（撮った直後の一枚・履歴から開いた一枚）だけを消す
   delOneBtn.addEventListener('click', async () => {
     const name = nameEl.value.trim(), r = shownRecord;
