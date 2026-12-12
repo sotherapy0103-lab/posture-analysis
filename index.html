@@ -2247,19 +2247,27 @@
       if (q < 1 || q > W - 2) return null;
       return [0, 1, 2].map(c => (d[row + (q - 1) * 4 + c] + d[row + q * 4 + c] + d[row + (q + 1) * 4 + c]) / 3);
     };
-    const bg = [];
-    for (let k = Math.round(W * 0.04); k <= Math.round(W * 0.12); k++) { const c = col(k); if (c) bg.push(c); }
-    if (bg.length < 8) return edge;
-    const mean = [0, 1, 2].map(c => bg.reduce((a, v) => a + v[c], 0) / bg.length);
-    const dist = (c) => Math.hypot(c[0] - mean[0], c[1] - mean[1], c[2] - mean[2]);
-    const sd = Math.sqrt(bg.reduce((a, v) => a + dist(v) ** 2, 0) / bg.length);
-    if (sd > 18) return edge;
-    const th = Math.max(26, sd * 4);
+    // 縁のすぐ内側（体）と、すぐ外側（背景）の色をそれぞれ取る。遠くは見ない（胸の前の物や壁の境を拾わぬように）
+    const mean = (from, to) => {
+      const v = [];
+      for (let k = from; k <= to; k++) { const c = col(k); if (c) v.push(c); }
+      if (v.length < 6) return null;
+      const m = [0, 1, 2].map(c => v.reduce((a, q) => a + q[c], 0) / v.length);
+      const sd = Math.sqrt(v.reduce((a, q) => a + (q[0] - m[0]) ** 2 + (q[1] - m[1]) ** 2 + (q[2] - m[2]) ** 2, 0) / v.length);
+      return { m: m, sd: sd };
+    };
+    const a = Math.round(W * 0.01), b = Math.round(W * 0.025);
+    const body = mean(-b, -a), bg = mean(a, b);
+    const wide = mean(a, Math.round(W * 0.07)); // 少し先まで無地か（縞や物があれば吸い寄せない）
+    if (!body || !bg || !wide || bg.sd > 18 || wide.sd > 18) return edge;
+    const dist = (c, m) => Math.hypot(c[0] - m[0], c[1] - m[1], c[2] - m[2]);
+    if (dist(body.m, bg.m) < Math.max(24, bg.sd * 3)) return edge; // 服と背景の色が近い時は、切り抜きのまま
+    // 内側から外へ進み、背景に近い色が続き始めた所を体の縁とする
     let n = 0;
-    for (let k = Math.round(W * 0.04); k >= -Math.round(W * 0.12); k--) {
+    for (let k = -a; k <= b; k++) {
       const c = col(k);
-      n = c && dist(c) > th ? n + 1 : 0;
-      if (n >= 5) return edge + (k + 4) * dir;
+      n = c && dist(c, bg.m) < dist(c, body.m) ? n + 1 : 0;
+      if (n >= 4) return edge + (k - 4) * dir;
     }
     return edge;
   }
@@ -2278,14 +2286,46 @@
       const c = lerp(sh, hip, t), x = bustEdge(mk, c.y, c.x, dir);
       return x === null ? null : { t: t, x: x, y: Math.round(c.y), f: (x - c.x) * dir };
     };
-    const pick = (from, to, better) => {
-      let q = null;
-      for (let t = from; t <= to + 0.0001; t += 0.01) { const a = at(t); if (a && (!q || better(a, q))) q = a; }
-      return q;
+    // 輪郭を細かく読み、前後をならしてから点を決める（一行ごとの揺れで点が跳ばぬように）
+    const len = Math.hypot(hip.x - sh.x, hip.y - sh.y) || 1, tol = len * 0.006;
+    const prof = [];
+    for (let t = 0.06; t <= 0.72 + 0.0001; t += 0.005) { const a = at(t); if (a) prof.push(a); }
+    prof.forEach((a, i) => {
+      const near = prof.slice(Math.max(0, i - 2), i + 3).filter(q => Math.abs(q.t - a.t) < 0.0126);
+      a.g = near.reduce((v, q) => v + q.f, 0) / near.length;
+    });
+    const span = (from, to) => prof.filter(q => q.t >= from - 0.0001 && q.t <= to + 0.0001);
+    // トップ：いちばん前に出た所。平らに続く時は、その平らな所の真ん中
+    const zone = span(0.12, 0.42);
+    if (!zone.length) return null;
+    const fmax = Math.max(...zone.map(q => q.g));
+    let k = zone.findIndex(q => q.g === fmax), k0 = k, k1 = k;
+    while (k0 > 0 && zone[k0 - 1].g >= fmax - tol) k0--;
+    while (k1 < zone.length - 1 && zone[k1 + 1].g >= fmax - tol) k1++;
+    const top = zone[(k0 + k1) >> 1];
+    // アンダー：トップから下へ、輪郭がいちばん奥まる所（平らに続けば、その始まり）を底とし、
+    // トップと底を結ぶ線から最も奥へ曲がり込んだ所＝胸の下の付け根。底の近くの小さな揺れに左右されぬ
+    let down = span(top.t + 0.03, top.t + 0.3);
+    if (down.length < 6) return null;
+    // お腹で前へ出てくる所より先は見ない
+    const fmin = Math.min(...down.map(q => q.g)), lo = down.findIndex(q => q.g === fmin);
+    const back = down.findIndex((q, i) => i > lo && q.g > fmin + tol * 2);
+    if (back > 0) down = down.slice(0, back);
+    // トップから「胸の下へ回り込む線」と「その下のお腹へ下りる線」の二本で輪郭をなぞり、いちばん合う折れ目＝アンダー
+    const pts2 = [top].concat(down), last = pts2[pts2.length - 1];
+    const lineErr = (p, q, from, to) => {
+      let e = 0;
+      for (let i = from; i <= to; i++) { const r = (pts2[i].t - p.t) / ((q.t - p.t) || 1), v = p.g + (q.g - p.g) * r - pts2[i].g; e += v * v; }
+      return e;
     };
-    const top = pick(0.12, 0.42, (a, q) => a.f > q.f);
-    if (!top) return null;
-    const under = pick(top.t + 0.06, top.t + 0.2, (a, q) => a.f < q.f), start = at(Math.max(0, top.t - 0.18));
+    let under = null, best = Infinity, flat = lineErr(top, last, 0, pts2.length - 1);
+    for (let i = 3; i < pts2.length - 3; i++) {
+      const e = lineErr(top, pts2[i], 0, i) + lineErr(pts2[i], last, i, pts2.length - 1);
+      if (e < best) { best = e; under = pts2[i]; }
+    }
+    // 輪郭がほぼ一本の線（胸のふくらみが小さい）なら、トップの少し下
+    if (!under || flat - best < tol * tol * 2) under = span(top.t + 0.11, top.t + 0.13)[0] || last;
+    const start = at(Math.max(0, top.t - 0.18));
     if (!under || !start || under.y > mk.h * 0.95) return null; // アンダーが画面の下端に当たる＝胸の下まで写っていない
     const pts = [start, at((start.t + top.t) / 2), top, at((top.t + under.t) / 2), under];
     if (!pts.every(Boolean)) return null;
