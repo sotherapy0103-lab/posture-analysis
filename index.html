@@ -996,7 +996,7 @@
     const mid = (a, b) => ({ x: (p(a).x + p(b).x) / 2, y: (p(a).y + p(b).y) / 2 });
     const shC = mid(11, 12), hipC = mid(23, 24);
     const torso = Math.hypot(shC.x - hipC.x, shC.y - hipC.y) || 1;
-    let rows = [], used = [11, 12, 23, 24], wrongHand = '';
+    let rows = [], used = [11, 12, 23, 24], wrongHand = '', bodyW = 0;
 
     if (isNeck(id)) {
       const seen = (i) => lm[i].visibility === undefined || lm[i].visibility >= 0.5;
@@ -1016,10 +1016,12 @@
         rows = [['肩の線に対する首の傾き', id === 'neckBendL' ? t : -t, 0, '°']];
       } else {
         // 横を向くと奥の耳は隠れるため、耳は使わない。鼻先が首の付け根（両肩の真ん中）の真上から横へ動いた量で測る。
-        // 首の軸から鼻先までを肩幅の0.3倍（大人のふつうの値：約11.5cm÷肩幅約38cm）と置いた目安
-        const sw = Math.abs(p(11).x - p(12).x) || 1, nose = p(0);
-        const s = Math.max(-1, Math.min(1, (shC.x - nose.x) / (0.3 * sw)));
+        // 物差しは肩の線から鼻先までの高さ（顔を横へ向けると読み取りが両肩の点を寄せてしまい、肩幅は使えぬ。高さは向きでほぼ変わらぬ）。
+        // 真横を向いた時の横ずれが高さの0.68倍（試しの動画で確かめた値）として角度に直す
+        const nose = p(0), hgt = Math.abs(shC.y - nose.y) || 1;
+        const s = Math.max(-1, Math.min(1, (shC.x - nose.x) / (0.68 * hgt)));
         const t = Math.asin(s) * 180 / Math.PI; // 正＝お客様の右を向く（正面の写真は左右が逆）
+        bodyW = Math.abs(p(11).x - p(12).x) / hgt; // 肩幅（高さ比）。測る途中で狭くなれば、体ごと回っている
         used = [0, 11, 12];
         rows = [['肩に対する顔の向き（参考値）', id === 'neckRotR' ? t : -t, 0, '°']];
       }
@@ -1120,10 +1122,12 @@
       const t = twist(12, 11) - twist(24, 23); // 正＝右へのねじり
       rows = [['腰に対する肩のねじれ（参考値）', id === 'rotR' ? t : -t, 0, '°']];
     }
-    return {
+    const out = {
       view: currentView, sit: sitting, rows: rows, unclear: unclearOf(lm, used),
       wrongSide: wrongHand || (v.dir ? wrongSideText(v, facingOf(lm, W, H)) : '')
     };
+    if (bodyW) Object.defineProperty(out, 'bodyW', { value: bodyW }); // 記録には残さぬ（動きを測る間だけ使う）
+    return out;
   }
 
   // 結帯：同じ日（day＝記録の日。写真は撮影日）に撮った、反対の手の記録
@@ -1204,7 +1208,10 @@
     }
     if (isNeck(id)) c.push('※ 肩や上半身が一緒に動くと数値が変わります。首だけ動かしてもらってください。');
     if (id === 'rotR' || id === 'rotL') c.push('※ ねじりはカメラ1台の推定のため、ぶれが大きい参考値です。');
-    if (id === 'neckRotR' || id === 'neckRotL') c.push('※ 首の回旋は、鼻先が首の付け根から横へ動いた量を、ふつうの頭の大きさで角度に直した目安です。真横近くまで向くと差が出にくくなります。');
+    if (id === 'neckRotR' || id === 'neckRotL') {
+      if (m.bodyTurned) c.push('※ 測る途中で体も一緒に回りました（両肩の幅が狭くなった）。体が正面を向いていた間の一番大きい所を残しています。体は正面のまま、首だけ回してもらってください。');
+      c.push('※ 首の回旋は、鼻先が首の付け根から横へ動いた量を、肩から鼻までの高さを物差しにして角度に直した目安です。あごは上げ下げせず、まっすぐのまま回してもらってください。');
+    }
     c.push('痛みの出る手前で止めて撮ってください。');
     return c;
   }
@@ -2582,7 +2589,14 @@
     const m = latest;
     if (!m || m.unclear || m.wrongSide) return;
     const sc = sweepScore(m), now = performance.now();
-    if (!sweep.best || sc > sweep.best.score) {
+    // 首の回旋：肩幅が測り始めより25%以上狭い時は体ごと回っている。その瞬間は最大に選ばぬ
+    let turned = false;
+    if (m.bodyW) {
+      sweep.maxW = Math.max(sweep.maxW || 0, m.bodyW);
+      turned = m.bodyW < 0.75 * sweep.maxW;
+      if (turned) sweep.turned = true;
+    }
+    if (!turned && (!sweep.best || sc > sweep.best.score)) {
       sweep.best = { score: sc, m: m, read: lastRead, img: copyCanvas(cleanCanvas), t: (now - sweep.start) / 1000 };
     }
     // 曲線の点（約0.2秒ごと）
@@ -2591,8 +2605,8 @@
       sweep.samples.push({ t: (now - sweep.start) / 1000, vals: m.rows.filter(r => swept(r)).map(r => r[1]) });
     }
     const left = Math.max(0, Math.ceil((sweep.end - performance.now()) / 1000));
-    statusEl.textContent = 'ゆっくり大きく動かしてもらってください。あと' + left + '秒（今までの最大 ' +
-      sweep.best.m.rows.map(r => r[1].toFixed(r[2]) + r[3]).join(' / ') + '）';
+    statusEl.textContent = 'ゆっくり大きく動かしてもらってください。あと' + left + '秒' + (sweep.best ? '（今までの最大 ' +
+      sweep.best.m.rows.map(r => r[1].toFixed(r[2]) + r[3]).join(' / ') + '）' : '') + (turned ? '　体も回っています。首だけで' : '');
   }
   function endSweep(ok) {
     const s = sweep;
@@ -2605,6 +2619,7 @@
     // 一番大きかった瞬間を撮影したことにして、いつもの記録の流れに渡す
     latest = s.best.m;
     latest.moving = false;
+    if (s.turned) latest.bodyTurned = true;
     // 曲線は、最大の瞬間の記録と一緒に残す
     const names = latest.rows.filter(r => swept(r)).map(r => r[0].replace(/（.*）/, ''));
     pendingSeries = s.samples.length >= 3 ? {
