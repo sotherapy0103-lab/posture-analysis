@@ -1014,9 +1014,12 @@
         const t = tilt(7, 8) - tilt(11, 12); // 正＝画面の右が下がる（お客様の左へ倒す）
         used = [7, 8, 11, 12];
         rows = [['肩の線に対する首の傾き', id === 'neckBendL' ? t : -t, 0, '°']];
-      } else if (world) {
-        const turn = (r, l) => Math.atan2(world[r].z - world[l].z, Math.abs(world[l].x - world[r].x)) * 180 / Math.PI;
-        const t = turn(8, 7) - turn(12, 11); // 正＝右を向く
+      } else {
+        // 横を向くと奥の耳は隠れるため、耳は使わない。鼻先が首の付け根（両肩の真ん中）の真上から横へ動いた量で測る。
+        // 首の軸から鼻先までを肩幅の0.3倍（大人のふつうの値：約11.5cm÷肩幅約38cm）と置いた目安
+        const sw = Math.abs(p(11).x - p(12).x) || 1, nose = p(0);
+        const s = Math.max(-1, Math.min(1, (shC.x - nose.x) / (0.3 * sw)));
+        const t = Math.asin(s) * 180 / Math.PI; // 正＝お客様の右を向く（正面の写真は左右が逆）
         used = [0, 11, 12];
         rows = [['肩に対する顔の向き（参考値）', id === 'neckRotR' ? t : -t, 0, '°']];
       }
@@ -1200,7 +1203,8 @@
       c.push(moved.map(r => r[0].replace(/（.*?）/g, '') + ' ' + r[1].toFixed(0) + '°').join('、') + '。今回を基準に、次回の動きと比べます。');
     }
     if (isNeck(id)) c.push('※ 肩や上半身が一緒に動くと数値が変わります。首だけ動かしてもらってください。');
-    if (id === 'rotR' || id === 'rotL' || id === 'neckRotR' || id === 'neckRotL') c.push('※ ねじりはカメラ1台の推定のため、ぶれが大きい参考値です。');
+    if (id === 'rotR' || id === 'rotL') c.push('※ ねじりはカメラ1台の推定のため、ぶれが大きい参考値です。');
+    if (id === 'neckRotR' || id === 'neckRotL') c.push('※ 首の回旋は、鼻先が首の付け根から横へ動いた量を、ふつうの頭の大きさで角度に直した目安です。真横近くまで向くと差が出にくくなります。');
     c.push('痛みの出る手前で止めて撮ってください。');
     return c;
   }
@@ -1216,6 +1220,15 @@
         drawLine(sh, ear, '#00e5a8', 5);
         drawLine(sh, hip, '#ffb020', 5);
         [ear, eye, sh].forEach(q => drawDot(q, '#ffffff'));
+      } else if (v.motion === 'neckRotR' || v.motion === 'neckRotL') {
+        // 横を向くと奥の耳は隠れ、その点は当て推量で顔の外に出やすい。耳は結ばず、首の付け根から鼻先へ引く
+        const sh1 = p(11), sh2 = p(12), nose = p(0);
+        const base = { x: (sh1.x + sh2.x) / 2, y: (sh1.y + sh2.y) / 2 };
+        drawLine(sh1, sh2, '#00e5a8', 5);
+        drawLine(base, { x: base.x, y: nose.y }, 'rgba(255,255,255,0.6)', 3); // 正面を向いた時の鼻の位置の目安
+        drawLine(base, nose, '#7ab8ff', 6);
+        [0, 11, 12].forEach(i => drawDot(p(i), '#ffffff'));
+        [7, 8].forEach(i => { if (lm[i].visibility === undefined || lm[i].visibility >= 0.5) drawDot(p(i), '#7ab8ff'); });
       } else {
         drawLine(p(7), p(8), '#7ab8ff', 6);
         drawLine(p(11), p(12), '#00e5a8', 5);
@@ -1765,6 +1778,7 @@
     if (v.face) return useKind === 'seitai' ? FACE_EDIT : FACE_EDIT.concat(FACE_EDIT_BEAUTY);
     if (!v.motion) return v.side ? v.ids : v.supine ? [7, 8, 11, 12, 23, 24] : [7, 8, 11, 12, CL, CR, 23, 24, 25, 26, 27, 28]; // 正面・後ろは腸骨稜と、膝の向きのための股関節・膝・足首も直せる
     const id = v.motion;
+    if (id === 'neckRotR' || id === 'neckRotL') return [0, 11, 12]; // 鼻先と両肩だけで測るので、点を直せる
     if (/rot/i.test(id)) return [];
     if (id === 'neckFlex' || id === 'neckExt') return v.dir === 1 ? [8, 5, 12, 24] : [7, 2, 11, 23];
     if (id === 'neckBendR' || id === 'neckBendL') return [7, 8, 11, 12];
