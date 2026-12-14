@@ -43,7 +43,7 @@
   .hist img{height:90px;border-radius:6px;cursor:pointer;border:2px solid transparent;display:block}
   .hist img.sel{border-color:#2f4f4f}
   .warn{background:#fdecea;color:#7a1f1f;padding:8px 10px;border-radius:6px;font-size:13px;line-height:1.6;margin-top:8px}
-  #safariNote{grid-column:1/-1;margin:0}
+  #safariNote,#useAsk,#useAskDone{grid-column:1/-1;margin:0}
   .views{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
   .views button{margin:0;flex:1;background:#e3e9e7;color:#222;padding:10px 4px;white-space:nowrap}
   .views button.sel{background:#2f4f4f;color:#fff}
@@ -86,6 +86,7 @@
   #nudgeBar button{flex:1;margin:0;font-size:24px;padding:12px 0;min-height:56px}
   #tripodTip{margin:8px 0;padding:10px 12px;background:#fff4d6;border-left:6px solid #e0a000;border-radius:6px;font-size:16px;font-weight:bold;line-height:1.6;color:#4a3a00}
   #tripodTip[hidden]{display:none}
+  body.editing .actions{display:none}
   #waitNote{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.5);color:#fff;font-size:20px;font-weight:bold;text-align:center;padding:16px}
   .tools{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
   .tools button{margin:0;flex:1;font-size:14px;padding:10px 6px}
@@ -419,6 +420,7 @@
   let shownRecord = null; // 履歴から選んだ記録
   let source = 'camera';  // 'camera'＝カメラの映像、'photo'＝写真フォルダから選んだ一枚
   let photoCanvas = null; // 選んだ写真（長辺1280pxに縮めたもの）
+  let readOnce = false;  // カメラを開いてから一度でも読み取りが届いたか
   let lastRead = null;    // 最後に読み取った点と、その時のスマホの傾き（記録・点の手直しに使う）
   let shot = null;        // 直前に記録した一枚（点を手で直すための元の写真と点）
   let editing = null;     // 点を手で直している最中の状態
@@ -803,6 +805,7 @@
       running = true;
       frozen = false;
       frames = [];
+      readOnce = false;
       shootBtn.disabled = false;
       resumeBtn.disabled = true;
       startBtn.disabled = true;
@@ -1019,6 +1022,7 @@
       const lm = medianOf(frames.map(f => f.lm));
       const world = frames.every(f => f.world) ? medianOf(frames.map(f => f.world)) : res.world;
       latest = isFaceResult ? computeFace(lm, W, H) : computeAt(lm, world, W, H, hz.d);
+      readOnce = true;
       latest.moving = isFaceResult
         ? movement([1, 33, 263, 152], W, H, Math.hypot((lm[263].x - lm[33].x) * W, (lm[263].y - lm[33].y) * H)) > 0.1
         : movement(steadyIds(), W, H, torsoOf(lm, W, H)) > 0.07;
@@ -1037,6 +1041,7 @@
       paint(res.image, null, null, live);
       frames = [];
       latest = null;
+      readOnce = true;
       metricsEl.textContent = isFaceResult ? '顔が映っていません。' : 'お客様が映っていません。';
       commentsEl.innerHTML = '';
     }
@@ -1805,7 +1810,8 @@
     const turn = ++ghostTurn, name = nameEl.value.trim();
     let img = null;
     if (name) {
-      const r = (await getList(name)).filter(x => groupOf(x.m) === currentGroup()).pop();
+      let r = null;
+      try { r = (await getList(name)).filter(x => groupOf(x.m) === currentGroup()).pop(); } catch (e) { r = null; } // 読めぬ時は重ねずに続ける
       if (r) { try { img = await loadImage(r.ghost || r.thumb); } catch (e) { img = null; } }
     }
     if (turn !== ghostTurn) return; // 後から呼ばれた方を優先
@@ -2025,7 +2031,9 @@
       if (!made || !(bv.bust ? made.bust : made.chin)) { statusEl.textContent = (made && made.notes[0]) || 'この記録の写真から線を読み取れませんでした。'; return; }
       base = Object.assign({}, base, { beauty: made });
     }
-    const rec0 = shownRecord, editList = await getList(shot.name);
+    const rec0 = shownRecord;
+    let editList;
+    try { editList = await getList(shot.name); } catch (e) { alert('記録を読み込めませんでした（' + e.message + '）。'); return; }
     if (shownRecord !== rec0) return; // 読み込む間に別の記録へ移った
     editing = {
       base: base, lm: beautyToLm(withCrest(shot.lm.map(p => p && Object.assign({}, p)), base.view), base), m: base, moved: false,
@@ -2102,6 +2110,7 @@
       rec.comments = makeComments(m, list, new Date(rec.date));
       rec.thumb = thumb;
       rec.al = alignPts(lmNow, !!(VIEWS[viewOf(m)] || {}).face);
+      rec.edited = new Date().toISOString();
       await putList(sh.name, list);
     } catch (e) {
       alert('直した内容を保存できませんでした（' + e.message + '）。');
@@ -2154,7 +2163,8 @@
     nb.hidden = !hasSel;
     if (hasSel) document.getElementById('nudgeName').textContent = '選んだ点：' + (/[左右]/.test(pointName(editing.sel)) ? 'お客様の' : '') + pointName(editing.sel) + '（矢印で1画素ずつ動きます）';
     document.getElementById('stopCamBtn').hidden = !(source === 'camera' && running);
-    document.getElementById('tripodTip').hidden = !(tv && tiltMatters(currentView) && !isHrv({ view: currentView })) || (source === 'camera' && running && !frozen); // カメラで映している最中だけ出さない（撮った後・止めた時は出す）
+    document.body.classList.toggle('editing', !!editing);
+    document.getElementById('tripodTip').hidden = !!editing || !(tv && tiltMatters(currentView) && !isHrv({ view: currentView })) || (source === 'camera' && running && !frozen); // カメラで映している最中だけ出さない（撮った後・止めた時は出す）
     const photoReady = !!(source === 'photo' && photoCanvas && !frozen && latest && canMovePoints(currentView));
     const canEdit = photoReady || !!(frozen && shownRecord && canMovePoints(shownRecord.m.view) && (shot && shownRecord.date === shot.date || fromRecordOk(shownRecord)));
     editBtn.textContent = photoReady ? '記録して点を直す' : '点を直す';
@@ -2639,7 +2649,7 @@
   // 保存の場所：clients＝お客様ごとの記録（写真入り）、meta＝一覧と控えの催促に使う軽い要約（写真なし）
   // 一覧や催促のたびに全員の写真まで読むと、記録が増えた時に iPhone で落ちるため、要約だけを読む
   function summaryOf(list) {
-    return { count: list.length, last: list.reduce((a, r) => (r.date > a ? r.date : a), ''), stamps: list.map(r => r.saved || r.date) };
+    return { count: list.length, last: list.reduce((a, r) => (r.date > a ? r.date : a), ''), stamps: list.map(r => r.edited || r.saved || r.date) };
   }
   let dbPromise = null;
   function openDb() {
@@ -2877,7 +2887,7 @@
       if (!(await steadyShot())) return;
     }
     const m = latest;
-    if (!m) { statusEl.textContent = '映っていません。映し直してから撮影してください。'; return; }
+    if (!m) { statusEl.textContent = source === 'camera' && running && !readOnce ? '読み取りの準備をしています。体に線が出てから、もう一度押してください。' : '映っていません。映し直してから撮影してください。'; return; }
     // 向きの取り違えは数値が逆さになるため、記録しない
     if (m.wrongSide) { statusEl.textContent = m.wrongSide; alert(m.wrongSide); return; }
     const when = recordDate();
@@ -3968,7 +3978,7 @@
     const list = await getList(name);
     const hit = list.find(x => x.date === rec.date);
     if (!hit) throw new Error('記録が見つかりません');
-    [hit, rec].forEach(r => { if (same) delete r.clientWords; else r.clientWords = words; });
+    [hit, rec].forEach(r => { if (same) delete r.clientWords; else r.clientWords = words; r.edited = new Date().toISOString(); });
     await putList(name, list);
   }
   shareBtn.addEventListener('click', async () => {
@@ -4329,7 +4339,7 @@
     }
     function stopCam() {
       camGen++;
-      if (track) { try { track.applyConstraints({ advanced: [{ torch: false }] }); } catch (e) { /* 消せぬ時は止めれば消える */ } }
+      if (track) { try { Promise.resolve(track.applyConstraints({ advanced: [{ torch: false }] })).catch(() => {}); } catch (e) { /* 消せぬ時は止めれば消える */ } }
       if (stream) stream.getTracks().forEach(t => t.stop());
       stream = null; track = null; torchOn = false; vid.srcObject = null;
     }
@@ -4683,11 +4693,15 @@
     if (!name || !r || !(VIEWS[viewOf(r.m)] || {}).motion) return;
     const to = r.m.sit ? '立位' : '座位';
     if (!confirm('この記録（' + viewLabel(r.m) + ' ' + fmtDate(r.date) + '）を「' + to + '」に付け替えます。よろしいですか？\n（数値は変わりません。比べる相手が' + to + 'の記録になります）')) return;
-    const list = await getList(name), rec = list.find(x => x.date === r.date);
-    if (!rec) { alert('この記録が見つかりませんでした。お名前を確かめてください。'); return; }
-    if (rec.m.sit) delete rec.m.sit; else rec.m.sit = true;
-    rec.comments = makeComments(rec.m, list, new Date(rec.date));
-    await putList(name, list);
+    let list, rec;
+    try {
+      list = await getList(name); rec = list.find(x => x.date === r.date);
+      if (!rec) { alert('この記録が見つかりませんでした。お名前を確かめてください。'); return; }
+      if (rec.m.sit) delete rec.m.sit; else rec.m.sit = true;
+      rec.comments = makeComments(rec.m, list, new Date(rec.date));
+      rec.edited = new Date().toISOString();
+      await putList(name, list);
+    } catch (e) { alert('付け替えを保存できませんでした（' + e.message + '）。'); return; }
     shownRecord = rec;
     showResult(null, null, rec);
     renderCompare(list, rec);
