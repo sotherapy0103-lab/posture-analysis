@@ -1341,6 +1341,53 @@
   // 33/263=目じり、105/334=眉、61/291=口角、1=鼻先、152=あご（いずれも前が画面の左側）
   function facePoint(lm, W, H) { return (i) => ({ x: lm[i].x * W, y: lm[i].y * H }); }
 
+  // 目の大きさ（試し）：黒目の横幅を物差しにする。顔が大きく写るほど揺れが小さい
+  //  開き＝まぶたの上下の間（3か所の平均）、上の隠れ＝黒目の中心から上まぶたまで（MRD1に近い）
+  const EYES = [
+    { out: 33, inn: 133, lids: [[160, 144], [159, 145], [158, 153]], up: 159 },
+    { out: 263, inn: 362, lids: [[387, 373], [386, 374], [385, 380]], up: 386 }
+  ];
+  function eyeMetrics(lm, W, H) {
+    if (!lm || lm.length < 478) return null;
+    const p = facePoint(lm, W, H);
+    const irises = [468, 473].map((c, k) => {
+      const ring = k ? [474, 475, 476, 477] : [469, 470, 471, 472];
+      return { c: p(c), ring: ring.map(p) };
+    });
+    const res = EYES.map((e) => {
+      const o = p(e.out), i = p(e.inn), L = Math.hypot(i.x - o.x, i.y - o.y) || 1;
+      const ux = (i.x - o.x) / L, uy = (i.y - o.y) / L;
+      const mid = { x: (o.x + i.x) / 2, y: (o.y + i.y) / 2 };
+      const ir = irises.slice().sort((a, b) => Math.hypot(a.c.x - mid.x, a.c.y - mid.y) - Math.hypot(b.c.x - mid.x, b.c.y - mid.y))[0];
+      const along = ir.ring.map(q => (q.x - o.x) * ux + (q.y - o.y) * uy);
+      const irisW = (Math.max.apply(null, along) - Math.min.apply(null, along)) || 1;
+      const open = e.lids.reduce((s, pr) => s + Math.hypot(p(pr[0]).x - p(pr[1]).x, p(pr[0]).y - p(pr[1]).y), 0) / e.lids.length;
+      const up = p(e.up);
+      // 黒目の中心から上まぶたまで（目の軸に直角な向き）
+      const mrd = Math.abs((up.x - ir.c.x) * uy - (up.y - ir.c.y) * ux);
+      return { x: mid.x, open: open / irisW * 100, mrd: mrd / irisW * 100 };
+    }).sort((a, b) => a.x - b.x);
+    // 画面の左に写る目＝お客様の右目（正面から撮るため）
+    return { openR: res[0].open, openL: res[1].open, mrdR: res[0].mrd, mrdL: res[1].mrd };
+  }
+  // 数こまの中央値。瞬き（開きが中央値の7割未満）のこまは外す
+  function eyesOfFrames(list) {
+    const ok = list.filter(Boolean);
+    if (!ok.length) return null;
+    const mid = median(ok.map(e => (e.openR + e.openL) / 2));
+    const kept = ok.filter(e => (e.openR + e.openL) / 2 >= mid * 0.7);
+    const use = kept.length ? kept : ok;
+    const o = { n: use.length, blinks: ok.length - use.length };
+    ['openR', 'openL', 'mrdR', 'mrdL'].forEach(k => { o[k] = median(use.map(e => e[k])); });
+    return o;
+  }
+  function eyeRows(e) {
+    if (!e) return [];
+    const T = 'trial';
+    return [['目の開き・お客様の右（黒目の幅比・試し）', e.openR, 0, '％', T], ['目の開き・お客様の左（黒目の幅比・試し）', e.openL, 0, '％', T],
+      ['黒目の中心から上まぶた・お客様の右（黒目の幅比・試し）', e.mrdR, 0, '％', T], ['黒目の中心から上まぶた・お客様の左（黒目の幅比・試し）', e.mrdL, 0, '％', T]];
+  }
+
   function computeFace(lm, W, H) {
     const p = facePoint(lm, W, H);
     const eL = p(33), eR = p(263);
@@ -1357,6 +1404,7 @@
       mouthDiff: angleDeg(p(61), p(291)) - eyeTilt,
       // 目の線に直角な中心線から、あごが横に何％ずれているか（＋は画面の右）
       chinShift: ((chin.x - mid.x) * (eR.x - eL.x) + (chin.y - mid.y) * (eR.y - eL.y)) / (eyeDist * eyeDist) * 100,
+      eyes: eyeMetrics(lm, W, H) || undefined,
       beauty: beautyOn('face') ? faceBeauty(lm, W, H) : undefined
     };
   }
@@ -1627,7 +1675,7 @@
     if ((VIEWS[view] || {}).faceSide) return [];
     if (view === 'face') {
       return [['目の線の傾き（＋はお客様の左が下）', m.eyeTilt, 1, '°'], ['眉の左右差（＋はお客様の左が下）', m.browDiff, 1, '°'],
-        ['口角の左右差（＋はお客様の左が下）', m.mouthDiff, 1, '°'], ['あごの中心ずれ（＋はお客様の左へ）', m.chinShift, 1, '％']];
+        ['口角の左右差（＋はお客様の左が下）', m.mouthDiff, 1, '°'], ['あごの中心ずれ（＋はお客様の左へ）', m.chinShift, 1, '％']].concat(eyeRows(m.eyes));
     }
     if ((VIEWS[view] || {}).side) {
       return [['頭の前後ずれ（目安）', m.headFwd, 2, ''], ['上半身の傾き（＋が前）', m.lean, 1, '°']];
@@ -2864,6 +2912,8 @@
     if (precise) m.precise = true;
     if (frames.length) m.spread = spreadOf(frames, W, H);
     if (frames.length && !face) { const sw = swayOf(frames, W, H); if (sw) m.sway = sw; }
+    // 目の大きさ（試し）は、5秒のこまごとに測って中央値。瞬きのこまは外す
+    if (frames.length && face) { const ey = eyesOfFrames(frames.map(f => eyeMetrics(f.lm, W, H))); if (ey) m.eyes = ey; }
     latest = m;
     lastRead = { lm: lm, world: world, hz: { d: d, t: typeof t === 'number' ? t : (lastRead && lastRead.hz.t) } };
     const last = shots[shots.length - 1];
@@ -3877,7 +3927,8 @@
     }
     y += rowH + 60;
     // 数値の表
-    const now = rowsOf(rec.m), old = prev ? rowsOf(prev.m) : null;
+    // 試しの数値は、お客様に渡す画像には載せない
+    const now = rowsOf(rec.m).filter(r => r[4] !== 'trial'), old = prev ? rowsOf(prev.m) : null;
     const fmt = (r, v) => v.toFixed(r[2]) + r[3];
     g.font = '30px ' + FONT;
     if (old) {
