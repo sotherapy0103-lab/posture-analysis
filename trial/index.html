@@ -40,7 +40,7 @@ summary{cursor:pointer;padding:13px 0;font-weight:700;color:var(--main)}
 
 #top{position:sticky;top:0;z-index:20;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:4px;max-width:1080px;margin:auto;padding:calc(8px + env(safe-area-inset-top)) 8px 8px 16px;background:var(--bg)}
 #ttl{min-width:0}#ttl b{display:block;font:700 22px/1.25 var(--h);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#ttl small{display:block;font-size:13px;line-height:1.35;color:var(--mut)}
-#back{grid-column:1;margin-left:-14px}#ttl{grid-column:2}#gear{grid-column:3}
+#back{grid-column:1;margin-left:-14px;display:flex;align-items:center;gap:0;font-size:15px;color:var(--main);padding-right:10px}#back[hidden]{display:none}#back span{white-space:nowrap}#ttl{grid-column:2}#gear{grid-column:3}
 main{max-width:680px;margin:auto;padding:4px 16px 24px}
 .scr{display:none}
 body[data-scr=clients] #sClients,body[data-scr=shoot] #sShoot,body[data-scr=result] #sResult{display:block}
@@ -239,7 +239,7 @@ body.lock{overflow:hidden}
 </head>
 <body>
 <header id="top">
-  <button id="back" type="button" class="plain" aria-label="お客様の一覧へ戻る"><svg class="ic" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+  <button id="back" type="button" class="plain" aria-label="戻る"><svg class="ic" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg><span>戻る</span></button>
   <div id="ttl"><b id="ttlMain">姿見</b><small id="ttlSub"></small></div>
   <button id="gear" type="button" class="plain" aria-label="設定"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8l1 2.9 2.4 1 2.8-1.3 1.4 1.4-1.3 2.8 1 2.4 2.9 1-2.9 1-1 2.4 1.3 2.8-1.4 1.4-2.8-1.3-2.4 1-1 2.9-1-2.9-2.4-1-2.8 1.3-1.4-1.4 1.3-2.8-1-2.4-2.9-1 2.9-1 1-2.4L4.4 6.8l1.4-1.4 2.8 1.3 2.4-1z" stroke-width="1.3"/></svg></button>
 </header>
@@ -525,7 +525,8 @@ window.SHELL = (() => {
     B.dataset.use = S.use || 'seitai';
     B.classList.toggle('sit', !!document.querySelector('#postures [data-sit="1"].sel'));
     const card = scr === 'clients' && B.dataset.c !== 'list';
-    $('back').hidden = !card;
+    // 戻る：撮る・結果の画面からはそのお客様の画面へ、お客様の画面からは一覧へ（越前殿のお声 2026-12-18）
+    $('back').hidden = !(card || ((scr === 'shoot' || scr === 'result') && n));
     $('ttlMain').textContent = scr === 'clients' ? (card ? 'お客様' : '姿見') : n ? honor(n) : scr === 'shoot' ? '撮る' : '結果';
     $('ttlSub').textContent = scr === 'clients' ? (card ? '' : '試作版') : !n ? '' : scr === 'shoot' ? (B.dataset.st === 'edit' ? '点を直しています' : count ? 'これまでの記録 ' + count + '件' : 'はじめての記録') : C ? C.label + (C.sit ? '' : C.posture ? '・立った姿勢' : '') : '';
     $('pickName').hidden = !!n;
@@ -681,7 +682,7 @@ window.SHELL = (() => {
 
   // ---- 押しボタン ----
   document.querySelectorAll('#nav button').forEach(b => b.addEventListener('click', () => go(b.dataset.go)));
-  tap('back', () => go('clients'));
+  tap('back', () => { if (B.dataset.scr === 'clients') go('clients'); else if (name()) go('clients', 'card'); else go('clients'); });
   tap('newBtn', () => { newbie = true; $('name').value = ''; $('name').dispatchEvent(new Event('change')); go('clients', 'new'); $('name').focus(); });
   tap('nameStop', () => go('clients'));
   const start = () => { if (!name()) { toast('お名前を入れてください。'); $('name').focus(); return; } newbie = false; go('shoot'); };
