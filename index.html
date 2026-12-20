@@ -275,6 +275,7 @@
     <h3>このお客様の記録</h3>
     <div id="hist" class="hist"></div>
     <button id="sitBtn" type="button" class="sub" hidden>立位・座位を付け替える</button>
+    <button id="flipBtn" type="button" class="sub" hidden>屈曲・伸展を付け替える</button>
     <button id="delOneBtn" type="button" class="sub" hidden>選んだ記録を1件だけ消す</button>
     <button id="clearBtn" class="sub"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/></svg>このお客様の記録を消す</button>
 
@@ -347,7 +348,7 @@
   const commentsEl = document.getElementById('comments');
   const compareEl = document.getElementById('compare');
   const histEl = document.getElementById('hist');
-  const delOneBtn = document.getElementById('delOneBtn'), sitBtn = document.getElementById('sitBtn');
+  const delOneBtn = document.getElementById('delOneBtn'), sitBtn = document.getElementById('sitBtn'), flipBtn = document.getElementById('flipBtn');
   const clearBtn = document.getElementById('clearBtn');
 
   // ---- 撮る向き ----
@@ -1525,6 +1526,7 @@
   function warnings(m) {
     const c = [];
     if (m.wrongSide) c.push('※ ' + m.wrongSide);
+    if (m.flipNote) c.push('※ ' + m.flipNote);
     if (m.unclear) c.push('※ 体の一部が画面の外か、隠れて見えにくくなっています。その部分の数値は不確かです。');
     if (m.moving) c.push('※ 動いている最中のようです。止まってから撮ってください。');
     if (m.edited) c.push('※ 点の位置を手で直した記録です。');
@@ -2240,6 +2242,10 @@
     // 立位・座位の付け替えは、動きの検査だけ（姿勢は座位で測り方が変わるため、撮り直す）
     sitBtn.hidden = !shownRecord || !!editing || !(VIEWS[viewOf(shownRecord.m)] || {}).motion;
     if (shownRecord) sitBtn.textContent = '選んだ記録（' + viewLabel(shownRecord.m) + ' ' + fmtDate(shownRecord.date) + '）を' + (shownRecord.m.sit ? '立位' : '座位') + 'に付け替える';
+    // 屈曲と伸展（前屈と後屈）の取り違えは、後から付け替えられる（越前殿のお声 2026-12-20）
+    const flipTo = shownRecord && flipViewOf(shownRecord.m);
+    flipBtn.hidden = !flipTo || !!editing;
+    if (flipTo) flipBtn.textContent = '選んだ記録（' + viewLabel(shownRecord.m) + ' ' + fmtDate(shownRecord.date) + '）を「' + VIEWS[flipTo].label + '」に付け替える';
     if (shownRecord) delOneBtn.textContent = '選んだ記録（' + viewLabel(shownRecord.m) + ' ' + fmtDate(shownRecord.date) + '）を消す';
     if (shareBtn.hidden) closeShare();
   }
@@ -4768,6 +4774,80 @@
     await renderHistory();
     showTools();
     statusEl.textContent = '記録を「' + to + '」に付け替えました。';
+  });
+  // ---- 屈曲と伸展（前屈と後屈）を取り違えて撮った記録を、付け替える ----
+  // 二つは同じ点（耳と目、または肩と股関節）から測り、数値の正負が逆なだけ。ゆえに数値は元の値の正負を返して正しく直る
+  const FLIP = { flex: 'ext', ext: 'flex', neckFlex: 'neckExt', neckExt: 'neckFlex' };
+  function flipViewOf(m) {
+    const v = VIEWS[viewOf(m)];
+    if (!v || !FLIP[v.motion] || !v.dir) return '';
+    return FLIP[v.motion] + (v.dir === 1 ? '_right' : '_left');
+  }
+  flipBtn.addEventListener('click', async () => {
+    const name = nameEl.value.trim(), r = shownRecord, to = r && flipViewOf(r.m);
+    if (!name || !to || shootingBusy() || editing) return;
+    if (running && !frozen) { alert('カメラで映している間は付け替えられません。「カメラを終える」を押してから、もう一度押してください。'); return; }
+    const toLabel = VIEWS[to].label, isSweep = !!(r.series && r.series.v && r.series.v[0] && r.series.v[0].length);
+    if (!confirm('この記録（' + viewLabel(r.m) + ' ' + fmtDate(r.date) + '）を「' + toLabel + '」に付け替えます。よろしいですか？\n' +
+      (isSweep ? '（「動きを測る」の記録です。角度は、残っている曲線の中で「' + toLabel + '」の向きに一番大きく動いた所の値に直ります。写真は撮った時の一枚のままです）'
+        : '（角度は同じ写真から「' + toLabel + '」として測り直した値になります。比べる相手も「' + toLabel + '」の記録になります）'))) return;
+    flipBtn.disabled = true;
+    statusEl.textContent = '記録の写真を読み直しています…';
+    try {
+      let sh = null;
+      try { sh = await shotFromRecord(r); } catch (e) { sh = null; }
+      if (shownRecord !== r) return;
+      const list = await getList(name), rec = list.find(x => x.date === r.date);
+      if (!rec) { alert('この記録が見つかりませんでした。お名前を確かめてください。'); return; }
+      const old = rec.m, m = JSON.parse(JSON.stringify(old));
+      m.view = to;
+      // 一行目（角度）は元の値の正負を返す。前屈の「指先からくるぶしの高さ」は、読み直した点から測る（後屈には無い）
+      const first = [m.rows[0][0], old.rows[0][1]];
+      let extra = [];
+      if (sh) {
+        const keep = [currentView, sitting];
+        currentView = to; sitting = !!old.sit;
+        try { extra = computeAt(sh.lm, null, sh.img.width, sh.img.height, typeof old.levelled === 'number' ? old.levelled : undefined).rows; }
+        finally { currentView = keep[0]; sitting = keep[1]; }
+        first[0] = extra[0][0];
+        extra = extra.slice(1);
+      } else first[0] = { flex: '上半身の前への曲がり', ext: '上半身の後ろへの反り', neckFlex: '顔の下向きの角度', neckExt: '顔の上向きの角度' }[VIEWS[to].motion];
+      m.rows = [[first[0], -first[1], old.rows[0][2], old.rows[0][3]]].concat(extra);
+      if (isSweep) { // 曲線は残っている。反対の向きに一番大きく動いた所を探し直す
+        const s = rec.series, v0 = s.v[0].map(x => -x);
+        let k = 0; v0.forEach((x, i) => { if (x > v0[k]) k = i; });
+        s.v[0] = v0;
+        s.names = [first[0]].concat(s.names.slice(1));
+        s.peak = s.t[k];
+        m.rows[0][1] = v0[k];
+        m.flipNote = '取り違えを付け替えた記録です。写真は撮った時の一枚のままです。';
+      }
+      rec.m = m;
+      if (sh) { // 線と数値を描き直した小さな写真に替える
+        if (view.width !== sh.img.width || view.height !== sh.img.height) {
+          view.width = sh.img.width; view.height = sh.img.height;
+          view.parentElement.style.aspectRatio = sh.img.width + ' / ' + sh.img.height;
+          view.parentElement.style.setProperty('--ar', sh.img.width / sh.img.height);
+        }
+        paint(sh.img, sh.lm, m, { ghost: false, d: sh.hz.d, t: sh.hz.t });
+        rec.thumb = thumbnail();
+      }
+      rec.comments = makeComments(m, list, new Date(rec.date));
+      rec.edited = new Date().toISOString();
+      await putList(name, list);
+      if (shot && shot.date === rec.date) shot.lm = sh ? sh.lm : shot.lm;
+      if (latest === old) latest = m;
+      shownRecord = rec;
+      showResult(null, null, rec);
+      renderCompare(list, rec);
+      await renderHistory();
+      statusEl.textContent = '記録を「' + toLabel + '」に付け替えました。' + (sh ? '' : '（写真を読み直せなかったため、線の絵は元のままです）');
+    } catch (e) {
+      alert('付け替えを保存できませんでした（' + e.message + '）。');
+    } finally {
+      flipBtn.disabled = false;
+      showTools();
+    }
   });
   // 選んだ記録（撮った直後の一枚・履歴から開いた一枚）だけを消す
   delOneBtn.addEventListener('click', async () => {
