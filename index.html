@@ -469,6 +469,7 @@
           ready = true;
         }
         const t = await task;
+        if (!imageMode && !(image.srcObject && image.videoWidth)) return; // 部品を待つ間にカメラが止められた
         const r = imageMode ? t.detect(image) : t.detectForVideo(image, performance.now());
         onResults(Object.assign({ image: image }, toResult(r)));
       }
@@ -670,7 +671,7 @@
     const vals = {};
     frames.forEach(f => {
       try {
-        rowsOf(computeAt(f.lm, f.world, W, H, f.d)).forEach(r => {
+        rawRows(computeAt(f.lm, f.world, W, H, f.d)).forEach(r => {
           if (r[3] !== '点' && typeof r[1] === 'number' && isFinite(r[1])) (vals[r[0]] = vals[r[0]] || []).push(r[1]);
         });
       } catch (e) { /* 読めぬこまは飛ばす */ }
@@ -789,20 +790,21 @@
   async function startCamera() {
     if (shootingBusy()) return;
     startBtn.disabled = true; // 許可を待つ間の二度押しを防ぐ
-    if (editing) cancelEdit();
+    if (editing) cancelEdit(false);
     // 起こしている最中に「カメラを終了」「自律神経」「写真から」が押されたら、開いたカメラをすぐ閉じる
     const turn = ++camTurn, cancelled = () => turn !== camTurn;
     await askMotion();
     if (cancelled()) return;
     waiting(true);
+    let s = null;
     try {
-      const s = await openStream();
+      s = await openStream();
       if (cancelled()) { s.getTracks().forEach(t => t.stop()); return; }
       video.srcObject = s;
       await video.play();
       if (cancelled()) { s.getTracks().forEach(t => t.stop()); if (video.srcObject === s) video.srcObject = null; return; }
       setSource('camera');
-      shownRecord = null;
+      closeRecord();
       memoForNext();
       lastVT = -1;
       lastVTAt = performance.now();
@@ -817,8 +819,9 @@
       startBtn.disabled = true;
       statusEl.textContent = guideText();
       showTools();
-      loop();
+      loop(++loopTurn);
     } catch (e) {
+      if (s) { s.getTracks().forEach(t => t.stop()); if (video.srcObject === s) video.srcObject = null; } // 開いたままにしない
       if (cancelled()) return;
       startBtn.disabled = false;
       statusEl.textContent = 'カメラを開けませんでした（' + e.message + '）。ブラウザのカメラ許可を確認してください。';
@@ -866,9 +869,9 @@
   });
   window.addEventListener('pageshow', () => reviveCamera());
 
-  let readFails = 0, readRetryAt = 0;
-  async function loop() {
-    if (!running) return;
+  let readFails = 0, readRetryAt = 0, loopTurn = 0; // loopTurn＝カメラを開き直した時、前の繰り返しを止める
+  async function loop(turn) {
+    if (!running || turn !== loopTurn) return;
     // 映像が3秒以上進まない＝カメラが止まっている。つなぎ直す
     // 記録を表示して止めている間は、止まったかどうかを見ない
     if (video.currentTime !== lastVT || frozen) { lastVT = video.currentTime; lastVTAt = performance.now(); }
@@ -877,6 +880,7 @@
       busy = true;
       try { await (VIEWS[currentView].face ? getFaceMesh() : pose).send({ image: video }); readFails = 0; }
       catch (e) {
+        if (!running || source !== 'camera') { busy = false; return; } // カメラを止めた後のしくじりは知らせない
         // 通信が切れている時に毎こま読み込み直さぬよう、間を空けてやり直す（3秒→最長15秒）
         readFails++;
         readRetryAt = performance.now() + Math.min(15000, 3000 * readFails);
@@ -884,7 +888,7 @@
       }
       busy = false;
     }
-    requestAnimationFrame(loop);
+    requestAnimationFrame(() => loop(turn));
   }
 
   // ---- 写真から ----
@@ -908,12 +912,13 @@
     if (s) s.getTracks().forEach(t => t.stop());
     video.srcObject = null;
     startBtn.disabled = false;
-    if (source === 'camera') resumeBtn.disabled = true; // 映すカメラが無い
+    if (source === 'camera') shootBtn.disabled = resumeBtn.disabled = true; // 映すカメラが無い
   }
   function todayValue() {
     const d = new Date();
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   }
+  let photoFor = ''; // 今の写真を、どなたの記録に残したか（別の方の記録に使わぬように）
   let pickTurn = 0; // 写真を続けて選んだ時、後から選んだ方を使う
   async function loadPhoto(f) {
     const pick = ++pickTurn;
@@ -939,7 +944,7 @@
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
     stopCamera(); // 起こしている最中のカメラも止める
     setSource('photo');
-    photoCanvas = c;
+    photoCanvas = c; photoFor = '';
     photoDate.max = todayValue();
     await analyzePhoto();
   }
@@ -948,12 +953,12 @@
     if (!photoCanvas) return;
     const turn = ++photoTurn, pc0 = photoCanvas;
     const stale = () => turn !== photoTurn || source !== 'photo' || photoCanvas !== pc0 || frozen; // frozen＝読み取る間に過去の記録を開いた
-    if (editing) cancelEdit();
+    if (editing) cancelEdit(false);
     memoForNext();
     frozen = false;
     frames = [];
     latest = null;
-    shownRecord = null;
+    closeRecord();
     shootBtn.disabled = true;
     resumeBtn.disabled = true;
     showTools();
@@ -1280,12 +1285,12 @@
     // お客様向け：前回（同じ検査・同じ立位／座位）と比べた動きの変わり方
     const when = day || new Date();
     const prev = list && list.filter(r => groupOf(r.m) === groupOf(m) && r.date < when.toISOString()).pop();
-    const moved = m.rows.filter(r => swept(r) && r[3] === '°');
+    const moved = rowsOf(m).filter(r => swept(r) && r[3] === '°');
     if (prev && moved.length) {
       const pd = new Date(prev.date), same = pd.toDateString() === when.toDateString();
       const lab = same ? 'さきほど（' + String(pd.getHours()).padStart(2, '0') + ':' + String(pd.getMinutes()).padStart(2, '0') + '）' : '前回（' + (pd.getMonth() + 1) + '/' + pd.getDate() + '）';
       moved.forEach((r) => {
-        const o = sameRow(prev.m.rows, r);
+        const o = sameRow(rowsOf(prev.m), r);
         if (o === null) return;
         const name = r[0].replace(/（.*?）/g, ''), d = r[1] - o, span = '（' + o.toFixed(0) + '°→' + r[1].toFixed(0) + '°）';
         c.push(Math.abs(d) <= 2 ? name + 'は、' + lab + 'とほぼ同じです' + span + '。'
@@ -1330,7 +1335,7 @@
         drawLine(p(11), p(12), '#00e5a8', 5);
         [7, 8, 0, 11, 12].forEach(i => drawDot(p(i), '#ffffff'));
       }
-      m.rows.forEach((r, i) => drawLabel(r[0].replace(/（.*）/, '') + ' ' + r[1].toFixed(r[2]) + r[3], { x: 16, y: 40 + i * 36 }, '#ffffff'));
+      rowsOf(m).forEach((r, i) => drawLabel(r[0].replace(/（.*）/, '') + ' ' + r[1].toFixed(r[2]) + r[3], { x: 16, y: 40 + i * 36 }, '#ffffff'));
       return;
     }
     const arms = v.arm ? [v.arm] : ARMS;
@@ -1347,7 +1352,7 @@
       drawLine(p(knee), p(knee + 2), '#ffb020', 5);
       [a[0], a[1], a[2], a[4]].forEach(i => drawDot(p(i), '#ffffff'));
     });
-    m.rows.forEach((r, i) => drawLabel(r[0].replace(/（.*）/, '') + ' ' + r[1].toFixed(r[2]) + r[3], { x: 16, y: 40 + i * 36 }, '#ffffff'));
+    rowsOf(m).forEach((r, i) => drawLabel(r[0].replace(/（.*）/, '') + ' ' + r[1].toFixed(r[2]) + r[3], { x: 16, y: 40 + i * 36 }, '#ffffff'));
   }
 
   // ---- 顔の解析 ----
@@ -1601,7 +1606,7 @@
     });
     const d = m.shoulderTilt - m.hipTilt;
     c.push(Math.abs(d) >= 3
-      ? '肩の線と骨盤の線が約' + Math.round(Math.abs(d)) + '°食い違っています（この差はスマホの傾きに左右されません）。'
+      ? '肩の線と骨盤の線が約' + Math.abs(tiltGap(m)) + '°食い違っています（この差はスマホの傾きに左右されません）。'
       : '肩の線と骨盤の線の向きはほぼそろっています（この差はスマホの傾きに左右されません）。');
     if (m.kneeHidden) c.push('※ 膝から足首までが画面に入っていないため、O脚・X脚は測れませんでした。');
     if (typeof m.kneeR === 'number') {
@@ -1671,12 +1676,20 @@
       '（' + items.map(it => it[0] + it[2]).join('・') + '）' + (m.kneeHidden ? '膝は写っていないため、点に入っていません。' : '') +
       '※ 写真から見た目安で、診断ではありません。'];
   }
+  // 丸める前の値（揺れを出すため）
+  const TILT_GAP = '肩と骨盤の傾きの差', tiltGap = (m) => shownVal(m.shoulderTilt, 0) - shownVal(m.hipTilt, 0); // 見えている肩・骨盤の数字の差
+  const rawRows = (m) => m.rows ? m.rows.slice() : baseRows(m).concat(m.beauty && m.beauty.rows ? m.beauty.rows : [], swayRows(m));
+  // 見せる桁に丸めた値。表・差・コメント・渡す画像のどれも、見えている数字どうしで計算が合うように
+  const shownVal = (v, dp) => typeof v !== 'number' || !isFinite(v) ? v : (dp ? Number(v.toFixed(dp)) : Math.round(v)) || 0;
   function rowsOf(m) {
-    const rows = m.rows ? m.rows : baseRows(m).concat(m.beauty && m.beauty.rows ? m.beauty.rows : [], swayRows(m));
+    const rows = rawRows(m);
     // 体の角度は整数に（スマホの傾き・揺れの行は除く）。表・比べ・渡す画像のどれも同じ
     const sc = scoreOf(m);
     if (sc !== null) rows.push([SCORE_ROW, sc, 0, '点']);
-    return rows.map(r => r[3] === '°' && r[2] > 0 && !/スマホ|揺れ/.test(r[0]) ? [r[0], Math.round(r[1]) || 0, 0, r[3]].concat(r.slice(4)) : r);
+    return rows.map((r) => {
+      const dp = r[3] === '°' && !/スマホ|揺れ/.test(r[0]) ? 0 : r[2], v = r[0] === TILT_GAP ? tiltGap(m) : r[1];
+      return [r[0], shownVal(v, dp), dp, r[3]].concat(r.slice(4));
+    });
   }
   function swayRows(m) {
     if (!m.sway) return [];
@@ -1700,7 +1713,7 @@
     }
     const plus = '（＋はお客様の' + (view === 'back' ? '右' : '左') + 'が下）';
     const rows = [['肩の傾き' + plus, m.shoulderTilt, 1, '°'], ['骨盤の傾き' + plus, m.hipTilt, 1, '°'],
-      ['肩と骨盤の傾きの差', m.shoulderTilt - m.hipTilt, 1, '°']];
+      [TILT_GAP, m.shoulderTilt - m.hipTilt, 1, '°']];
     if (typeof m.kneeR === 'number') {
       rows.push(['右膝の向き（＋O脚・−X脚）', m.kneeR, 1, '°'], ['左膝の向き（＋O脚・−X脚）', m.kneeL, 1, '°']);
     }
@@ -1868,7 +1881,7 @@
   function loadImage(src) {
     return new Promise((ok, ng) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ng; i.src = src; });
   }
-  function currentGroup() { return groupOf({ view: currentView, sit: sitting && !VIEWS[currentView].face && !VIEWS[currentView].faceSide }); }
+  function currentGroup() { return groupOf({ view: currentView, sit: sitting && !VIEWS[currentView].face && !VIEWS[currentView].faceSide && !VIEWS[currentView].supine && !VIEWS[currentView].hrv }); }
   async function updateGhost() {
     const turn = ++ghostTurn, name = nameEl.value.trim(), key = name + '|' + currentGroup();
     // 向きやお客様を替えたら、読み込みを待たずに前の写真を外す（右側面の写真が左側面に残らぬように）
@@ -2020,6 +2033,7 @@
       if (base.sway) m.sway = base.sway;
       if (base.fromPhoto) m.fromPhoto = true;
       if (base.precise) m.precise = true;
+      if (isFaceView(base.view)) m.eyes = base.eyes; // 目の開きは撮った5秒の真ん中の値。点の手直しでは変えない
       if (base.beauty) m.beauty = isFaceView(base.view) ? faceBeauty(lm, W, H) : beautyFromLm(base.beauty, lm); // 美容の線は、手で動かした端から出し直す（動かさなければそのまま）
       m.edited = true;
       return m;
@@ -2188,7 +2202,7 @@
       editDone.disabled = editCancel.disabled = false;
     }
     sh.lm = lmNow;
-    if (editing !== ed) return; // 保存の間に画面が替わっていたら、そのまま
+    if (editing !== ed) { renderHistory(); return; } // 保存の間に画面が替わっていたら、一覧だけ新しくする
     editing = null;
     view.classList.remove('editing');
     shownRecord = rec;
@@ -2210,6 +2224,13 @@
       statusEl.textContent = '点の手直しをやめました。';
     }
     showTools();
+  }
+  // 点を直す途中で別の画面へ移る時。直した所があれば確かめる（黙って消さない）
+  function leaveEdit() {
+    if (!editing) return true;
+    if (editing.moved && !confirm('点を直している途中です。直した所を残さずに、画面を替えますか？\n\n残す時は「キャンセル」を押してから「直し終える」を押してください。')) return false;
+    cancelEdit();
+    return !editing; // 保存している最中は替えない
   }
   editBtn.addEventListener('click', startEdit);
   document.querySelectorAll('[data-nudge]').forEach((b) => b.addEventListener('click', () => {
@@ -2891,12 +2912,14 @@
     showTools();
     // 確かめの小窓で「記録しない」を選んだ時に、「あと0秒」の表示が残らぬようにする
     statusEl.textContent = guideText();
+    if (nameEl.value.trim() !== nameWas) { pendingSeries = null; latest = null; nameChanged(); return; } // 測る間にお名前が替わっていた
     shoot();
   }
   sweepBtn.addEventListener('click', () => {
     if (sweep) { endSweep(false); return; }
     if (shootingBusy()) return;
     if (!nameEl.value.trim()) { alert('お名前を入れてから測ってください。'); return; }
+    syncName();
     frames = [];
     const t0 = performance.now();
     sweep = { start: t0, end: t0 + SWEEP_SEC * 1000, best: null, timer: null, samples: [], lastSample: 0 };
@@ -2936,7 +2959,7 @@
       steadyReading = true; // この間は映像の解析を休み、latest を書き換えない
       try { const hv = await heavyRead(shots.map(x => x.img)); if (hv) { lm = hv; precise = true; } } catch (e) { /* いつもの読み取りのまま */ } finally { steadyReading = false; waiting(false); }
     }
-    if (!lm) return false;
+    if (!lm) { statusEl.textContent = '体が読み取れませんでした。映し直してから撮影してください。'; return false; }
     const m = computeAt(lm, world, W, H, d);
     m.moving = prev.moving; m.phoneTilt = typeof t === 'number' ? t : prev.phoneTilt;
     const pp = source === 'camera' ? midVal(frames.map(f => f.p)) : null;
@@ -2957,6 +2980,7 @@
   async function shoot() {
     if (!nameEl.value.trim()) { alert('お名前を入れてから撮影してください。'); return; }
     if (hold || shooting) return;
+    syncName();
     setShooting(true);
     try { await shootNow(nameEl.value.trim()); }
     finally {
@@ -2965,6 +2989,8 @@
     }
   }
   let nameLater = false;
+  // 記録をやめた時。「確かめています…」の知らせを残さない
+  function notKept() { statusEl.textContent = source === 'photo' ? '記録しませんでした。直してから、もう一度「②記録する」を押してください。' : '記録しませんでした。' + guideText().replace(/^解析中です。/, ''); }
   async function shootNow(name) {
     if (latest && !latest.wrongSide && !VIEWS[currentView].motion && !isHrv({ view: currentView })) {
       if (!(await steadyShot())) return;
@@ -2974,8 +3000,8 @@
     // 向きの取り違えは数値が逆さになるため、記録しない
     if (m.wrongSide) { statusEl.textContent = m.wrongSide; alert(m.wrongSide); return; }
     const when = recordDate();
-    if (when.getFullYear() < 2000) { alert('撮影日の年が正しくないようです。日付を直してください。'); return; }
-    if (when > new Date()) { alert('撮影日が今日より後になっています。日付を直してください。'); return; }
+    if (when.getFullYear() < 2000) { notKept(); alert('撮影日の年が正しくないようです。日付を直してください。'); return; }
+    if (when > new Date()) { notKept(); alert('撮影日が今日より後になっています。日付を直してください。'); return; }
     // 数値が不確かになりそうなときは、記録する前に確かめる
     const issues = [];
     if (m.unclear) issues.push('体の一部が画面の外か、隠れて見えにくくなっています');
@@ -2984,7 +3010,7 @@
     if (VIEWS[m.view].side ? m.looksSide === false : m.looksSide === true) issues.push('体の向きが、選んだ向きと合っていないようです');
     if (tiltMatters(m.view) && m.phoneTilt > 2 && typeof m.levelled !== 'number') issues.push('スマホが約' + m.phoneTilt.toFixed(1) + '°傾いています');
     if (tiltMatters(m.view) && m.phonePitch > 10) issues.push('スマホが前後に約' + m.phonePitch.toFixed(0) + '°傾いています（見下ろし・見上げ）。肩や骨盤の傾きがずれて写ります');
-    if (issues.length && !confirm(issues.join('。\n') + '。\n\nこのまま記録しますか？')) return;
+    if (issues.length && !confirm(issues.join('。\n') + '。\n\nこのまま記録しますか？')) { notKept(); return; }
 
     frozen = true;
     shootBtn.disabled = true;
@@ -3037,12 +3063,14 @@
 
     // 記録の最中にお名前が替わっていたら、今のお客様の画面は上書きしない（別の方の写真や数値が混ざらぬように）
     if (nameEl.value.trim() !== name) {
+      if (source === 'photo') photoFor = name;
       await renderHistory();
       renderNames();
       checkBackup();
       statusEl.textContent = '「' + name + '」さんの記録として残しました（記録の最中にお名前が替わったため、画面には出していません）。';
       return;
     }
+    if (source === 'photo') photoFor = name;
     shownRecord = record;
     shot = { name: name, date: record.date, img: img, lm: read.lm, world: read.world, hz: read.hz };
     memoNote.textContent = record.memo ? 'メモも一緒に残しました。' : '';
@@ -3059,6 +3087,7 @@
   // 記録を開いている時はその記録のメモ。撮る前に書いたメモは、記録した時に一緒に残す
   // （続けて別の向きを撮る時のために、撮った後も欄の文字はそのまま残す）
   const memoEl = document.getElementById('memo'), memoNote = document.getElementById('memoNote');
+  let memoTurn = 0;
   let memoFromHistory = false; // 欄の文字が、過去の記録を開いて出したものか
   function showMemoOf(r) {
     memoEl.value = (r && r.memo) || '';
@@ -3066,11 +3095,16 @@
     memoFromHistory = !!r;
   }
   // 撮影に戻る時、過去の記録のメモは次の記録に持ち越さない
-  function memoForNext() { if (memoFromHistory) showMemoOf(null); }
+  let memoDraft = '';
+  function memoForNext() { if (memoFromHistory) { showMemoOf(null); memoEl.value = memoDraft; } memoDraft = ''; }
+  memoEl.addEventListener('input', () => { if (!shownRecord) HRV.memo(nameEl.value.trim(), memoEl.value.trim()); }); // 脈を測る間に書いたメモも、その記録に残す
   memoEl.addEventListener('change', async () => {
     const name = nameEl.value.trim(), r = shownRecord;
     if (!r || !name) { memoNote.textContent = memoEl.value.trim() ? '記録した時に、このメモも一緒に残ります。' : ''; return; }
-    const v = memoEl.value.trim();
+    const v = memoEl.value.trim(), was = r.memo, turn = ++memoTurn;
+    // 残し終わる前に同じ写真を触っても、書いたメモが見えるように、画面の側の控えにはすぐ写す
+    const put = (t) => twinsOf(r).forEach((o) => { if (t) o.memo = t; else delete o.memo; });
+    put(v);
     const free = await saveTurn();
     try {
       const list = await getList(name);
@@ -3078,13 +3112,15 @@
       if (!rec) throw new Error('記録が見つかりません');
       if (v) rec.memo = v; else delete rec.memo;
       await putList(name, list);
-      if (v) r.memo = v; else delete r.memo;
+      put(v);
       // 残す間に別の記録・別のお客様へ移っていたら、今の画面は書き換えない
-      if (shownRecord !== r || nameEl.value.trim() !== name) return;
+      if (!isShown(r) || nameEl.value.trim() !== name) { renderHistory(); return; }
+      if (turn === memoTurn && document.activeElement !== memoEl) memoEl.value = v;
       memoNote.textContent = v ? 'メモを残しました（' + fmtDate(r.date) + 'の記録）。' : 'メモを消しました。';
       renderCompare(list, rec);
       renderHistory();
     } catch (e) {
+      put(was);
       memoNote.textContent = 'メモを残せませんでした（' + e.message + '）。';
     } finally { free(); }
   });
@@ -3103,6 +3139,12 @@
   }
 
   // 上の写真と数値を空にする（消した記録・前のお客様のものを残さない）
+  // 開いていた記録を閉じる（一覧の選んだ印も外す）
+  // 今開いているのが、その記録か（一覧を描き直すと入れ物は替わるため、日時で見る）
+  let histNow = []; // 今、一覧に並んでいる記録
+  const twinsOf = (r) => [...new Set([r, shownRecord].concat(histNow))].filter(o => o && o.date === r.date);
+  const isShown = (r) => !!(shownRecord && r && shownRecord.date === r.date);
+  function closeRecord() { shownRecord = null; histEl.querySelectorAll('img.sel').forEach(i => i.classList.remove('sel')); }
   function clearStage(msg, note) {
     ctx.clearRect(0, 0, view.width, view.height);
     metricsEl.textContent = msg;
@@ -3123,7 +3165,7 @@
     if (!running) { shootBtn.disabled = resumeBtn.disabled = true; statusEl.textContent = 'カメラは止まっています。「①カメラ開始」を押してください。'; return; }
     frozen = false;
     frames = [];
-    shownRecord = null;
+    closeRecord();
     shootBtn.disabled = false;
     resumeBtn.disabled = true;
     statusEl.textContent = guideText();
@@ -3132,7 +3174,7 @@
     followCompare(); // 比較は消さず、選んだ向きの記録があればそれに替える
   }
   // 今選んでいる向きの、このお客様の一番新しい記録で比較を出す。なければ今の比較をそのまま残す
-  let followTurn = 0;
+  let followTurn = 0, compareFor = null; // compareFor＝比較の欄が、どなたのものか
   async function followCompare() {
     const turn = ++followTurn, name = nameEl.value.trim();
     if (!name) return;
@@ -3141,6 +3183,7 @@
     if (turn !== followTurn || nameEl.value.trim() !== name) return;
     const hit = list.filter(r => groupOf(r.m) === currentGroup()).pop();
     if (hit) renderCompare(list, hit);
+    else if (compareFor !== name) showLatestCompare(); // まだこの方の比較が出ていない
   }
 
   function fmtDate(iso) {
@@ -3472,6 +3515,15 @@
     };
     if (saved) { pair.adj = Object.assign({ ds: 1, dx: 0, dy: 0 }, saved); pair.redrawA(); }
     showAdjNote();
+    // 動かし終えるたびに、覚えて、送る画像も作り直す（「合わせ終わる」を押し忘れても、古い画像を送らぬように）
+    let fileTimer = 0;
+    const settle = () => {
+      if (pending) { cancelAnimationFrame(pending); pending = 0; }
+      pair.redrawA(); paintAligned(); showAdjNote();
+      saveAdj(before, after, pair.adj);
+      send.disabled = true; fileTurn++;
+      clearTimeout(fileTimer); fileTimer = setTimeout(prepareFile, 300);
+    };
     const redraw = () => {
       if (pending) return;
       pending = requestAnimationFrame(() => { pending = 0; pair.redrawA(); paintAligned(); });
@@ -3489,12 +3541,10 @@
       cv.style.touchAction = ''; cv.style.outline = '';
       fitBtn.hidden = false; fitBar.hidden = true;
       fingers.clear();
-      saveAdj(before, after, pair.adj);
-      showAdjNote();
-      prepareFile();
+      settle();
     }
     fitBtn.addEventListener('click', startAdjust);
-    box.querySelector('[data-afitend]').addEventListener('click', () => { endAdjust(); paintAligned(); });
+    box.querySelector('[data-afitend]').addEventListener('click', endAdjust);
     box.querySelectorAll('[data-ad]').forEach(b => b.addEventListener('click', () => {
       const step = Number(b.dataset.ad), a = pair.adj;
       if (step === 0) pair.adj = { ds: 1, dx: 0, dy: 0 };
@@ -3502,7 +3552,7 @@
         const ds = Math.min(2, Math.max(0.5, a.ds * (1 + step * 0.005)));
         a.dx *= ds / a.ds; a.dy *= ds / a.ds; a.ds = ds; // 画面の真ん中に見えている所は動かさない
       }
-      redraw(); showAdjNote();
+      settle();
     }));
     // 指の動き：1本＝ずらす、2本＝つまんで大きさ（つまんだ真ん中は指についてくる）
     const fingers = new Map();
@@ -3540,7 +3590,7 @@
     });
     const lift = (e) => {
       if (!fingers.delete(e.pointerId)) return;
-      if (fingers.size) begin(); else { showAdjNote(); saveAdj(before, after, pair.adj); }
+      if (fingers.size) begin(); else settle();
     };
     cv.addEventListener('pointerup', lift);
     cv.addEventListener('pointercancel', lift);
@@ -3623,6 +3673,7 @@
     });
   }
   function renderCompare(list, cur) {
+    compareFor = nameEl.value.trim();
     const group = list.filter(r => groupOf(r.m) === groupOf(cur.m));
     // 種類（向き・検査）ごとの最新の記録
     const kinds = new Map();
@@ -3699,6 +3750,7 @@
       return;
     }
     if (turn !== historyTurn) return; // 後から呼ばれた描画を優先
+    histNow = list;
     histEl.innerHTML = '';
     if (!name) return;
     if (!list.length) { histEl.innerHTML = '<span class="note">記録はまだありません。</span>'; return; }
@@ -3709,9 +3761,10 @@
       img.alt = '記録の写真';
       if (shownRecord && shownRecord.date === r.date) img.classList.add('sel');
       img.addEventListener('click', () => {
-        if (shootingBusy()) return;
+        if (nameEl.value.trim() !== name) { syncName(); return; } // 一覧が新しい方のものに替わる前に、前の方の記録を開かない
+        if (shootingBusy() || !leaveEdit()) return;
         if (sweep) endSweep(false);
-        if (editing) cancelEdit(false);
+        if (!shownRecord && !memoFromHistory) memoDraft = memoEl.value; // これから撮る分に書いたメモは、撮影に戻る時に返す
         shownRecord = r;
         if (mode === 'hrv') showStageFor(!isHrv(r.m) && !HRV.busy());
         showRecordInView(r);
@@ -3793,7 +3846,7 @@
         readyBackup = b;
         backupEl.textContent = '控えの準備ができました。もう一度「控えを書き出す」を押して、保存先を選んでください。（まだ保存されていません）';
         backupNote.hidden = false;
-        backupText.textContent = '控えの準備ができました。「今すぐ書き出す」を押して、保存先を選んでください。（まだ保存されていません）';
+        backupText.textContent = '控えの準備ができました。「今すぐ控えを書き出す」を押して、保存先を選んでください。（まだ保存されていません）';
       }
       return;
     }
@@ -3870,8 +3923,11 @@
       ? (e => e.name === 'QuotaExceededError' ? '端末の空き容量が足りず、途中で止まりました。' : '読み込めませんでした（' + e.message + '）。')(failed) + (added ? 'それまでの' + added + '件は読み込みました。' : '')
       : added ? added + '件の記録を読み込みました。' : '新しく足す記録はありませんでした。';
     // 途中で止まっても、読み込めた分は画面に出す
-    shownRecord = null;
-    showMemoOf(null);
+    if (shownRecord) {
+      shownRecord = null;
+      memoForNext(); // 書きかけのメモは消さない
+      clearStage('まだ撮影していません。', '控えを読み込みました。下の「このお客様の記録」から選べます。');
+    }
     try {
       await renderNames();
       await renderHistory();
@@ -3924,11 +3980,15 @@
   const shareBtn = document.getElementById('shareBtn'), sharePreview = document.getElementById('sharePreview');
   const shareImg = document.getElementById('shareImg'), clinicEl = document.getElementById('clinicName');
   const CLINIC_KEY = 'posture-clinic-name';
+  let wordsPending = null; // まだ残していない文 { rec, name, words }
   let shareFile = null, wordsTimer = 0; // wordsTimer＝ひとことを書き終えて少し待つと自動で残す仕掛け
   clinicEl.value = safeLS.get(CLINIC_KEY) || '';
   clinicEl.addEventListener('change', () => safeLS.set(CLINIC_KEY, clinicEl.value.trim()));
   function closeShare() {
-    clearTimeout(wordsTimer); // 閉じた後に、前の記録の文が残されぬように
+    clearTimeout(wordsTimer);
+    // 書いてすぐ閉じた・別の記録へ移った時も、書いた文はその記録に残す
+    const p = wordsPending; wordsPending = null;
+    if (p) saveWords(p.rec, p.words, p.name).catch((e) => { if (!/見つかりません/.test(e.message)) alert('直した「ひとこと」を残せませんでした（' + e.message + '）。'); });
     sharePreview.hidden = true;
     if (shareImg.src.startsWith('blob:')) URL.revokeObjectURL(shareImg.src);
     shareImg.removeAttribute('src');
@@ -4083,16 +4143,17 @@
       shareBtn.disabled = false;
     }
   }
-  async function saveWords(rec, words) {
-    const name = nameEl.value.trim(), same = words.join('\n') === autoWords(rec).join('\n');
+  async function saveWords(rec, words, forName) {
+    const name = forName || nameEl.value.trim(), same = words.join('\n') === autoWords(rec).join('\n');
     const free = await saveTurn();
     try {
       const list = await getList(name);
       const hit = list.find(x => x.date === rec.date);
       if (!hit) throw new Error('記録が見つかりません');
-      [hit, rec].forEach(r => { if (same) delete r.clientWords; else r.clientWords = words; r.edited = new Date().toISOString(); });
+      [hit].concat(twinsOf(rec)).forEach(r => { if (same) delete r.clientWords; else r.clientWords = words; r.edited = new Date().toISOString(); });
       await putList(name, list);
     } finally { free(); }
+    renderHistory(); // 一覧から開き直した時に、直した文が出るように
   }
   shareBtn.addEventListener('click', async () => {
     const rec = shownRecord, name = nameEl.value.trim();
@@ -4115,17 +4176,19 @@
     shareSend.disabled = dirty;
     shareNote.textContent = dirty ? '書き終えると、少しして画像に入り、記録に残ります…' : '';
     clearTimeout(wordsTimer);
-    if (!dirty) return;
     const rec = shownRecord;
+    wordsPending = dirty && rec ? { rec: rec, name: nameEl.value.trim(), words: typedWords() } : null;
+    if (!dirty) return;
     wordsTimer = setTimeout(async () => {
       if (!rec || shownRecord !== rec || sharePreview.hidden) return;
       const words = typedWords();
+      wordsPending = null;
       try { await saveWords(rec, words); } catch (e) { shareNote.textContent = '直した文を残せませんでした（' + e.message + '）。'; return; }
       if (shownRecord === rec && await buildShare(rec, words)) shareNote.textContent = '直した文を画像に入れ、この記録に残しました。';
     }, 1200);
   });
   document.getElementById('shareRedo').addEventListener('click', async () => {
-    clearTimeout(wordsTimer); // 自動で残す仕掛けと二重に走らぬように
+    clearTimeout(wordsTimer); wordsPending = null; // 自動で残す仕掛けと二重に走らぬように
     const rec = shownRecord;
     if (!rec) return;
     const words = typedWords();
@@ -4137,7 +4200,7 @@
     }
   });
   document.getElementById('shareReset').addEventListener('click', async () => {
-    clearTimeout(wordsTimer);
+    clearTimeout(wordsTimer); wordsPending = null;
     const rec = shownRecord;
     if (!rec) return;
     const words = autoWords(rec);
@@ -4209,7 +4272,7 @@
       s.textContent = c.count + '件・最終 ' + fmtDate(c.last).split(' ')[0];
       b.append(n, s);
       b.addEventListener('click', () => {
-        if (shootingBusy()) return;
+        if (shootingBusy() || !leaveEdit()) return;
         nameEl.value = c.name;
         nameChanged();
       });
@@ -4228,6 +4291,7 @@
     let list = [];
     try { list = name ? await getList(name) : []; } catch (e) { list = []; }
     if (turn !== followTurn || nameEl.value.trim() !== name) return;
+    compareFor = name;
     if (!list.length) {
       freeCompareVideos();
       compareEl.innerHTML = 'このお名前の記録はまだありません。';
@@ -4456,7 +4520,7 @@
       if (stream) stream.getTracks().forEach(t => t.stop());
       stream = null; track = null; torchOn = false; vid.srcObject = null;
     }
-    function reset() { samples = []; okTime = 0; okRun = 0; warmed = false; lastT = null; frames = 0; firstT = null; lastPF = null; phase = kind === 'orth' ? 'lie' : ''; cueT = standT = 0; }
+    function reset() { samples = []; okTime = 0; okRun = 0; warmed = false; lastT = null; frames = 0; firstT = null; lastPF = null; phase = kind === 'orth' ? 'lie' : ''; cueT = standT = 0; stoodB.hidden = true; }
     function stop(msg) {
       const was = on;
       on = false; stopCam();
@@ -4467,12 +4531,15 @@
     async function start() {
       who = nameEl.value.trim();
       if (!who) { alert('お名前を入れてから測ってください。'); return; }
-      // メモは測り始めた時のものを使う（測る間に別の方の記録を開いても、その方のメモが付かぬように）
-      whoMemo = memoFromHistory ? '' : memoEl.value.trim();
+      syncName();
       if (editing) cancelEdit(false);
       if (kind === 'orth' && !confirm('寝る→立つ を測ります。\n\n立ちくらみの恐れがあります。転んでも大丈夫な所で、必ずそばについてください。ふらついたら、すぐ座るか横になってもらってください。\n\n仰向けになり、指をカメラに当ててから「OK」を押してください。')) return;
       startB.disabled = true; stopB.hidden = false;
       document.querySelectorAll('#hrvKinds button').forEach(b => { b.disabled = true; });
+      // 前の記録を開いたままにしない（測る間に書いたメモが、前の記録に付かぬように）
+      if (shownRecord) { shownRecord = null; clearStage('測り終えると、ここに結果が出ます。', ''); renderHistory(); showTools(); }
+      memoForNext();
+      whoMemo = memoEl.value.trim(); // 測る間に別の方の記録を開いても、その方のメモが付かぬように、別に持っておく
       showStageFor(false);
       reset(); on = true;
       liveEl.innerHTML = '-- <small>拍/分</small>'; subEl.textContent = '';
@@ -4513,7 +4580,7 @@
       const x = c.getContext('2d'), F = '"Hiragino Sans","Yu Gothic UI",Meiryo,sans-serif';
       x.fillStyle = '#10201e'; x.fillRect(0, 0, 900, 600);
       x.fillStyle = '#cfe'; x.font = 'bold 30px ' + F; x.fillText('自律神経（指の脈）', 30, 50);
-      x.font = '24px ' + F; x.fillStyle = '#9bb'; x.fillText('測れた質：' + m.quality, 560, 50);
+      x.font = '24px ' + F; x.fillStyle = '#9bb'; x.fillText('測れた質：' + m.quality, 480, 50, 400);
       x.fillStyle = '#9bb'; x.font = '24px ' + F; x.fillText('心拍数', 30, 100); x.fillText('ゆらぎ RMSSD', 460, 100);
       x.fillStyle = '#fff'; x.font = 'bold 72px ' + F;
       const hr = String(Math.round(m.rows[0][1])), rm = m.rows[1][1].toFixed(1);
@@ -4545,7 +4612,7 @@
       const x = c.getContext('2d'), F = '"Hiragino Sans","Yu Gothic UI",Meiryo,sans-serif';
       x.fillStyle = '#10201e'; x.fillRect(0, 0, 900, 600);
       x.fillStyle = '#cfe'; x.font = 'bold 30px ' + F; x.fillText('自律神経（寝る→立つ）', 30, 50);
-      x.font = '24px ' + F; x.fillStyle = '#9bb'; x.fillText('測れた質：' + m.quality, 600, 50);
+      x.font = '24px ' + F; x.fillStyle = '#9bb'; x.fillText('測れた質：' + m.quality, 480, 50, 400);
       const val = (label) => sameRow(m.rows, [label]);
       const cells = [['寝た時', val('寝た時の心拍数')], ['立った直後の最高', val('立った直後の最高心拍数')], ['上がり幅', val('上がり幅（最高−寝た時）')]];
       cells.forEach(([lab, v], i) => {
@@ -4613,7 +4680,7 @@
       const q = /やり直し/.test(qa) || rate < 0.75 ? 'やり直し（拍の乱れ・不足）' : qa === '良' && rate >= 0.9 ? '良' : '可';
       liveEl.innerHTML = Math.round(peak) + ' <small>拍/分（立った直後の最高）</small>';
       if (/やり直し/.test(q) && !confirm('うまく測れませんでした（' + q + '）。\nこのまま記録しますか？\n\n「キャンセル」で記録せず、もう一度測れます。')) { setSt('記録しませんでした。もう一度測ってください。'); return; }
-      const rows = [['寝た時の心拍数', a.hr, 0, ' 拍/分'], ['立った直後の最高心拍数', peak, 0, ' 拍/分'], ['上がり幅（最高−寝た時）', peak - a.hr, 0, ' 拍/分']];
+      const rows = [['寝た時の心拍数', a.hr, 0, ' 拍/分'], ['立った直後の最高心拍数', peak, 0, ' 拍/分'], ['上がり幅（最高−寝た時）', Math.round(peak) - Math.round(a.hr), 0, ' 拍/分']];
       if (isFinite(hr1)) rows.push(['立って1分の心拍数', hr1, 0, ' 拍/分']);
       if (isFinite(r3015)) rows.push(['30:15比（参考・立った後の戻り）', r3015, 2, '']);
       if (isFinite(a.rmssd)) rows.push(['寝た時のゆらぎ RMSSD', a.rmssd, 1, ' ms']);
@@ -4659,6 +4726,7 @@
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
       if (nameEl.value.trim() !== name) { nameWas = nameEl.value = name; }
       shownRecord = record; shot = null;
+      memoEl.value = whoMemo; memoDraft = ''; // 測る間に開いた別の記録のメモを、欄に残さない
       memoNote.textContent = record.memo ? 'メモも一緒に残しました。' : '';
       memoFromHistory = false;
       showResult(m, record.comments, null);
@@ -4701,7 +4769,7 @@
       setSt('カメラを切り替えています…');
       try { await startCam(); } catch (e) { stop(); setSt('カメラが使えませんでした（' + (e.name || e) + '）。', '#c62828'); }
     });
-    return { stop: stop, busy: () => on, box: box, analyze: analyze, view: () => kind === 'orth' ? 'hrvOrth' : 'hrv' };
+    return { stop: stop, busy: () => on, memo: (n, t) => { if (on && n === who) whoMemo = t; }, box: box, analyze: analyze, view: () => kind === 'orth' ? 'hrvOrth' : 'hrv' };
   })();
 
   // ---- イベント ----
@@ -4740,7 +4808,7 @@
   function choose(group, key, set) {
     const buttons = document.querySelectorAll('#' + group + ' button');
     buttons.forEach(b => b.addEventListener('click', () => {
-      if (shootingBusy()) return;
+      if (shootingBusy() || !leaveEdit()) return;
       set(b.dataset[key]);
       buttons.forEach(x => x.classList.toggle('sel', x === b));
       applyView();
@@ -4752,7 +4820,7 @@
   choose('sides', 'side', v => { motionSide = v; });
   choose('hands', 'hand', v => { motionHand = v; });
   document.querySelectorAll('#useKinds button').forEach(b => b.addEventListener('click', () => {
-    if (shootingBusy()) return;
+    if (shootingBusy() || !leaveEdit()) return;
     useKind = b.dataset.use;
     safeLS.set(USE_KEY, useKind);
     applyUse();
@@ -4777,7 +4845,7 @@
   choose('parts', 'part', v => { motion = Object.keys(MOTIONS).find(id => partOf(id) === v); });
   const postureButtons = document.querySelectorAll('#postures button');
   postureButtons.forEach(b => b.addEventListener('click', () => {
-    if (shootingBusy()) return;
+    if (shootingBusy() || !leaveEdit()) return;
     if (sweep) endSweep(false); // 測る途中で立位・座位を替えると、二つが混ざるため測るのをやめる
     sitting = !!b.dataset.sit;
     postureButtons.forEach(x => x.classList.toggle('sel', x === b));
@@ -4792,18 +4860,30 @@
   resumeBtn.addEventListener('click', resume);
   // お客様を替えた時。手直し中ならやめ、表示中の記録・重ねる写真もそのお客様のものに替える
   let nameWas = nameEl.value.trim(); // 替える前のお名前
+  // 欄の文字は替わったのに、替わった知らせがまだ来ていない時（欄から指を離さず撮影した時など）にそろえる
+  function syncName() { if (!shooting && nameEl.value.trim() !== nameWas) nameChanged(); }
   function nameChanged() {
     if (shooting) { nameLater = true; return; }
+    if (nameEl.value.trim() === nameWas) { drawClients(); return; } // 同じ方を押し直した時は、何も消さない
     const swept0 = !!sweep;
     if (sweep) endSweep(false); // 動きを測る途中なら、やめる（前の方の動きが新しい方の記録にならぬように）
     if (editing) cancelEdit(false);
-    const had = !!shownRecord || frozen; // frozen＝記録の最中にお名前が替わり、前の方の写真で止まっている時も
+    // frozen＝記録の最中にお名前が替わり、前の方の写真で止まっている時も。カメラを終了した後の、最後の映像と数値も片づける
+    const had = !!shownRecord || frozen || (source === 'camera' && !running && !/^まだ撮影/.test(metricsEl.textContent));
     shownRecord = null;
     // 別のお客様に前のメモが付かないように消す。お名前より先に書いたメモは残す
     if (nameWas || memoFromHistory) showMemoOf(null);
+    memoDraft = '';
     nameWas = nameEl.value.trim();
-    if (had) clearStage('まだ撮影していません。', 'お客様を替えました。' + (source === 'photo' ? '「写真から」で次の写真を選んでください。' : '「①カメラ開始」を押すか、下の「このお客様の記録」から選んでください。'));
+    const wasPhoto = source === 'photo';
+    // 前の方の記録に使った写真は手放す（向きを替えた時などに、また出てこないように）
+    if (photoCanvas && photoFor && photoFor !== nameWas) { setSource('camera'); frozen = false; latest = null; shootBtn.disabled = resumeBtn.disabled = true; }
+    if (had) clearStage('まだ撮影していません。', 'お客様を替えました。' + (wasPhoto ? '「写真から」で次の写真を選んでください。' : '「①カメラ開始」を押すか、下の「このお客様の記録」から選んでください。'));
     if (swept0) statusEl.textContent = '測る途中でお名前が替わったため、測るのをやめました。もう一度「②動きを測る」を押してください。';
+    // 前の方の記録と比較は、読み込みを待たずにすぐ外す（待つ間に触って、取り違えぬように）
+    histEl.innerHTML = ''; histNow = [];
+    freeCompareVideos();
+    compareEl.innerHTML = ''; compareFor = null;
     renderHistory();
     showLatestCompare();
     drawClients();
@@ -4828,7 +4908,7 @@
       rec.edited = new Date().toISOString();
       await putList(name, list);
     } catch (e) { alert('付け替えを保存できませんでした（' + e.message + '）。'); return; } finally { free(); sitBtn.disabled = false; }
-    if (shownRecord !== r) return; // 残す間に別の記録・別のお客様へ移っていたら、画面は触らない
+    if (!isShown(r)) { renderHistory(); return; } // 残す間に別の記録・別のお客様へ移っていたら、画面は触らない
     shownRecord = rec;
     showResult(null, null, rec);
     renderCompare(list, rec);
@@ -4847,7 +4927,7 @@
   flipBtn.addEventListener('click', async () => {
     const name = nameEl.value.trim(), r = shownRecord, to = r && flipViewOf(r.m);
     if (!name || !to || shootingBusy() || editing) return;
-    if (running && !frozen) { alert('カメラで映している間は付け替えられません。「カメラを終える」を押してから、もう一度押してください。'); return; }
+    if (running && !frozen) { alert('カメラで映している間は付け替えられません。「カメラを終了」を押してから、もう一度押してください。'); return; }
     const toLabel = VIEWS[to].label, isSweep = !!(r.series && r.series.v && r.series.v[0] && r.series.v[0].length);
     if (!confirm('この記録（' + viewLabel(r.m) + ' ' + fmtDate(r.date) + '）を「' + toLabel + '」に付け替えます。よろしいですか？\n' +
       (isSweep ? '（「動きを測る」の記録です。角度は、残っている曲線の中で「' + toLabel + '」の向きに一番大きく動いた所の値に直ります。写真は撮った時の一枚のままです）'
@@ -4862,6 +4942,7 @@
       free = await saveTurn();
       const list = await getList(name), rec = list.find(x => x.date === r.date);
       if (!rec) { alert('この記録が見つかりませんでした。お名前を確かめてください。'); return; }
+      if (shownRecord !== r) return; // 待つ間に別の記録・別のお客様へ移った
       const old = rec.m, m = JSON.parse(JSON.stringify(old));
       m.view = to;
       // 一行目（角度）は元の値の正負を返す。前屈の「指先からくるぶしの高さ」は、読み直した点から測る（後屈には無い）
@@ -4920,17 +5001,26 @@
     if (!confirm('この記録（' + viewLabel(r.m) + ' ' + fmtDate(r.date) + '）を1件だけ消します。元には戻せません。よろしいですか？')) return;
     delOneBtn.disabled = true;
     const free = await saveTurn();
+    let list;
     try {
       const now = await getList(name);
-      const list = now.filter(x => x.date !== r.date);
+      list = now.filter(x => x.date !== r.date);
       if (list.length === now.length) { alert('この記録が見つかりませんでした。お名前を確かめてください。'); return; }
       if (list.length) await putList(name, list); else await deleteList(name);
     } catch (e) { alert(saveFailText(e).replace('保存できませんでした', '記録を消せませんでした')); return; } finally { free(); delOneBtn.disabled = false; }
-    if (shownRecord !== r) { renderHistory(); renderNames(); return; } // 消す間に別の記録・別のお客様へ移っていた
+    if (!isShown(r)) { // 消す間に別の記録・別のお客様へ移っていた
+      renderHistory(); renderNames();
+      if (nameEl.value.trim() !== name) return;
+      // 比較の欄に、消した記録を残さない
+      const cur = shownRecord && list.find(x => x.date === shownRecord.date);
+      if (cur) renderCompare(list, cur); else showLatestCompare();
+      updateGhost();
+      return;
+    }
     if (editing) cancelEdit(false);
     if (shot && shot.date === r.date) shot = null;
     shownRecord = null;
-    showMemoOf(null);
+    if (memoFromHistory) memoForNext(); else showMemoOf(null);
     closeShare();
     clearStage('記録を1件消しました。', '記録を1件消しました。');
     await renderHistory();
