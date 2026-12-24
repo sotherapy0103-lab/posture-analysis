@@ -53,6 +53,11 @@
   .aligned{margin:6px 0 10px}
   .ask{background:#eef6f6;border:2px solid #2f6f6f;border-radius:10px;padding:12px 14px;margin:0 0 12px;color:#234}
   .ask .views{margin:8px 0}
+  .diffs{max-height:50vh;overflow:auto;margin:8px 0}
+  .diffs label{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-top:1px solid #bcd3d3;font-size:14px;line-height:1.6;cursor:pointer}
+  .diffs input{width:24px;height:24px;flex:none;margin:2px 0 0}
+  .diffs span{flex:1;min-width:0;overflow-wrap:anywhere}
+  #importDiff button{width:100%;margin:6px 0 0}
   .beautyGuide{background:#fff4f7;border-left:4px solid #d0587e;padding:8px 10px;border-radius:6px;color:#5a2a3a}
   .aligned canvas{display:block;width:auto;height:auto;max-width:100%;max-height:50vh;max-height:50svh;margin:6px auto;border-radius:6px} /* スライドしても頭が画面の外へ出ない高さ */
   .aligned input[type=range]{width:100%}
@@ -284,6 +289,7 @@
     <button id="importBtn" type="button" class="sub"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4"/><path d="M7 8l5-5 5 5"/><path d="M4 20h16"/></svg>控えを読み込む</button>
     <input id="importFile" type="file" accept=".json,application/json" hidden>
     <p id="backupStatus" class="note">控えには、お客様のお名前と写真が入ります。人に送らないでください。</p>
+    <div id="importDiff" class="ask" hidden></div>
 
     <h3>院の設定</h3>
     <p class="note">使い方（院に合わせて選んでください。選んだ使い方は、この端末に保存されます）</p>
@@ -777,6 +783,9 @@
     return 'お客様が画面の' + turn + 'を向いています。' + (v.motion ? '「' + turn + '側をカメラへ」' : '「' + turn + '側面」') +
       'を選び直すか、反対を向いてもらってください。';
   }
+  // 正面と後ろの取り違え。お客様の左の肩・腰は、正面なら画面の右、後ろ姿なら画面の左に写る。肩と腰の両方が逆の時だけ「逆」と見る（読み違いで騒がぬように）
+  function backToFront(lm, back) { return [[11, 12], [23, 24]].every(([l, r]) => (lm[l].x > lm[r].x) === back); }
+  const otherWayText = (m) => 'お客様は' + (m.view === 'back' ? '正面' : '後ろ') + 'を向いているように見えます（選んだ向きは「' + VIEWS[m.view].label + '」）。';
   // 画面の右が下がる（＋）とき、お客様のどちら側が下か。正面と顔は左右が逆、後ろ姿はそのまま
   function lowSide(t, view) { return (t > 0) === (view === 'back') ? '右' : '左'; }
 
@@ -901,7 +910,7 @@
     label(shootBtn, photo ? '②記録する' : '②撮影して\n記録');
     label(resumeBtn, photo ? 'もう一度\n読む' : 'もう一度\n映す');
     photoDateRow.hidden = !photo;
-    if (!photo) { photoCanvas = null; photoDate.value = ''; }
+    if (!photo) { photoCanvas = photoHeavy = null; photoDate.value = ''; }
   }
   function stopCamera() {
     camTurn++; // 起こしている最中・つなぎ直している最中のカメラも、開き終わったらすぐ閉じる
@@ -918,11 +927,14 @@
     const d = new Date();
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   }
-  let photoFor = ''; // 今の写真を、どなたの記録に残したか（別の方の記録に使わぬように）
+  let photoFor = ''; // 今の写真が、どなたのものか（選んだ時のお名前。別の方の記録に使わぬように。お名前より先に選んだ時は空）
+  const PHOTO_OFF = 'お名前が替わったので、前のお名前で選んだ写真は外しました（別の方の記録に入れないため）。「写真から」で、もう一度選んでください。';
   let pickTurn = 0; // 写真を続けて選んだ時、後から選んだ方を使う
   async function loadPhoto(f) {
     const pick = ++pickTurn;
     if (sweep) endSweep(false); // 動きを測る途中なら、先にやめる（後から撮影ボタンを止めてしまわぬように）
+    syncName(); // お名前の欄から指を離さずに写真を選んだ時も、先にお客様をそろえる
+    const who = nameEl.value.trim();
     let img;
     try {
       img = await new Promise((ok, ng) => {
@@ -936,6 +948,7 @@
       return;
     }
     if (pick !== pickTurn || shootingBusy()) return;
+    if (who && nameEl.value.trim() !== who) { statusEl.textContent = PHOTO_OFF; return; } // 写真を開く間に、お名前が替わった
     // 長い辺を1280pxに縮める（大きい写真のままだと重く、線や文字も小さくなる）
     const k = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
     const c = document.createElement('canvas');
@@ -944,9 +957,35 @@
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
     stopCamera(); // 起こしている最中のカメラも止める
     setSource('photo');
-    photoCanvas = c; photoFor = '';
+    photoCanvas = c; photoFor = who;
     photoDate.max = todayValue();
     await analyzePhoto();
+  }
+  // 写真の精密な読み取り。一枚につき一度だけ読み、画面に出す数値も記録も、同じ点から出す
+  let photoHeavy = null; // { c＝写真, job＝読み取り }
+  async function heavyOfPhoto() {
+    const c = photoCanvas;
+    if (!photoHeavy || photoHeavy.c !== c) photoHeavy = { c: c, job: heavyRead([c]) };
+    const my = photoHeavy;
+    let lm = null;
+    try { lm = await my.job; } finally { if (!lm && photoHeavy === my) photoHeavy = null; } // 読めなかった時は、次にもう一度読む
+    return lm && lm.map(q => Object.assign({}, q));
+  }
+  // 記録の時（steadyShot）と同じ手順で、読み取った数値を精密なものに差し替える（読んだ直後と記録した後で、数値や点が変わらぬように）
+  async function precisePhoto(stale) {
+    const v = VIEWS[currentView], prev = latest, read = lastRead;
+    if (!prev || !read || v.face || v.motion || prev.wrongSide) return;
+    let hv = null;
+    waiting(true);
+    try { hv = await heavyOfPhoto(); } catch (e) { /* 通信が切れた時などは、いつもの読み取りのまま。記録の時にもう一度試す */ } finally { waiting(false); }
+    if (!hv || stale() || latest !== prev) return;
+    const W = view.width, H = view.height;
+    const lm = hv, m = computeAt(lm, read.world, W, H, null);
+    m.moving = prev.moving; m.phoneTilt = prev.phoneTilt; m.phonePitch = prev.phonePitch; m.fromPhoto = true; m.precise = true;
+    latest = m;
+    lastRead = { lm: lm, world: read.world, hz: read.hz };
+    paint(photoCanvas, lm, m, { ghost: false, d: read.hz.d, t: read.hz.t });
+    showResult(m, makeComments(m), null);
   }
   let photoTurn = 0; // 写真の読み取りの番号。途中で別の写真・カメラ・向きに替えたら、古い読み取りは画面を触らない
   async function analyzePhoto() {
@@ -973,6 +1012,8 @@
       }
       return;
     }
+    if (stale()) return;
+    await precisePhoto(stale);
     if (stale()) return;
     shootBtn.disabled = false;
     statusEl.textContent = latest
@@ -1013,7 +1054,7 @@
   function onResults(res) {
     if (frozen) return;
     // 写真に切り替えた後に、カメラの読み取り結果が遅れて届くことがある（逆も同じ）
-    if ((source === 'photo') !== (res.image === photoCanvas && !!photoCanvas)) return;
+    if (res.image !== (source === 'photo' ? photoCanvas : video)) return; // お名前が替わって外した写真の読み取りも、ここで捨てる
     // 画面の縦横比を映像（写真）に合わせる（合わせないと縦持ちで伸びて角度が狂う）
     const vw = res.image.videoWidth || res.image.width, vh = res.image.videoHeight || res.image.height;
     if (vw && vh && (view.width !== vw || view.height !== vh)) {
@@ -1514,6 +1555,7 @@
         view: currentView, sit: sitting, looksSide, unclear: unclearOf(lm, [11, 12, 23, 24]),
         shoulderTilt: angleDeg(ls, rs), hipTilt: lm[CL] && lm[CR] ? angleDeg(p(CL), p(CR)) : angleDeg(lh, rh) // 骨盤＝腸骨稜の点（手で置いた時）
       };
+      if (!m.looksSide && backToFront(lm, currentView === 'back')) m.otherWay = true;
       // 立位は膝の向き（O脚・X脚）も測る。膝から下が見えない時は測らない
       if (!sitting) {
         if (unclearOf(lm, [25, 26, 27, 28])) m.kneeHidden = true;
@@ -1539,6 +1581,7 @@
   function warnings(m) {
     const c = [];
     if (m.wrongSide) c.push('※ ' + m.wrongSide);
+    if (m.otherWay) c.push('※ ' + otherWayText(m) + '向きが違うと、お客様の左右が逆に書かれます。上の「' + (m.view === 'back' ? '正面' : '後ろ') + '」を選び直してください。');
     if (m.flipNote) c.push('※ ' + m.flipNote);
     if (m.unclear) c.push('※ 体の一部が画面の外か、隠れて見えにくくなっています。その部分の数値は不確かです。');
     if (m.moving) c.push('※ 動いている最中のようです。止まってから撮ってください。');
@@ -1569,6 +1612,9 @@
     return warnings(m).concat(v.face ? faceComments(m) : v.motion ? motionComments(m, list, day) : scoreComments(m).concat(postureComments(m)), beautyComments(m));
   }
 
+  // ほぼまっすぐ（3°未満）でも、絵に「O 2°」などと書く膝は、文にも同じ数字を添える
+  const kneeBits = (m) => [['右膝', m.kneeR], ['左膝', m.kneeL]].filter(q => typeof q[1] === 'number' && Math.abs(q[1]) >= 1.5 && Math.abs(q[1]) < 3)
+    .map(([name, t]) => [name, (t > 0 ? 'O' : 'X') + '脚の向きへ約' + Math.round(Math.abs(t)) + '°・']);
   function postureComments(m) {
     const c = [];
     if (VIEWS[m.view].faceSide) return c;
@@ -1596,24 +1642,24 @@
       return c;
     }
     if (m.looksSide) c.push('※ 体が横を向いているようです。' + VIEWS[m.view].label + 'を向けて撮り直してください。');
+    // 線引きは、絵の字・点の印と同じ（1.5°未満は水平、3°以上は差が目立つ）
     [['肩', m.shoulderTilt], ['骨盤', m.hipTilt]].forEach(([part, t]) => {
-      if (Math.abs(t) >= 3) {
-        c.push(part + 'の左右の高さに差の傾向があります（約' + Math.round(Math.abs(t)) + '°）。お客様の' +
-          lowSide(t, m.view) + '（画面の' + (t > 0 ? '右' : '左') + '）がやや下がって見えます。');
-      } else {
-        c.push(part + 'のラインはほぼ水平です。');
-      }
+      const low = 'お客様の' + lowSide(t, m.view) + '（画面の' + (t > 0 ? '右' : '左') + '）がやや下がって見えます。';
+      if (Math.abs(t) >= 3) c.push(part + 'の左右の高さに差の傾向があります（約' + Math.round(Math.abs(t)) + '°）。' + low);
+      else if (Math.abs(t) >= 1.5) c.push(part + 'の左右の高さに、わずかな差があります（約' + Math.round(Math.abs(t)) + '°）。' + low);
+      else c.push(part + 'のラインはほぼ水平です。');
     });
-    const d = m.shoulderTilt - m.hipTilt;
-    c.push(Math.abs(d) >= 3
-      ? '肩の線と骨盤の線が約' + Math.abs(tiltGap(m)) + '°食い違っています（この差はスマホの傾きに左右されません）。'
+    const d = Math.abs(m.shoulderTilt - m.hipTilt);
+    c.push(d >= 3 ? '肩の線と骨盤の線が約' + Math.abs(tiltGap(m)) + '°食い違っています（この差はスマホの傾きに左右されません）。'
+      : d >= 1.5 ? '肩の線と骨盤の線に、わずかな食い違いがあります（約' + Math.abs(tiltGap(m)) + '°。この差はスマホの傾きに左右されません）。'
       : '肩の線と骨盤の線の向きはほぼそろっています（この差はスマホの傾きに左右されません）。');
     if (m.kneeHidden) c.push('※ 膝から足首までが画面に入っていないため、O脚・X脚は測れませんでした。');
     if (typeof m.kneeR === 'number') {
       const one = (name, t) => Math.abs(t) < 3 ? null
         : name + 'は' + (t > 0 ? 'O脚の向き（膝が外へ）' : 'X脚の向き（膝が内へ）') + 'の傾向があります（約' + Math.round(Math.abs(t)) + '°・目安）';
       const said = [one('右膝', m.kneeR), one('左膝', m.kneeL)].filter(Boolean);
-      c.push(said.length ? said.join('。') + '。' : '膝はほぼまっすぐです（目安）。');
+      c.push(said.length ? said.concat(kneeBits(m).map(([k, t]) => k + 'はほぼまっすぐです（' + t + '目安）')).join('。') + '。'
+        : '膝はほぼまっすぐです（' + kneeBits(m).map(([k, t]) => k + 'は' + t).join('') + '目安）。');
       c.push('※ O脚・X脚は、毎回同じ立ち方（かかとの間をこぶし一つ分あけ、つま先は正面）で比べてください。O脚・X脚が気になる方は、かかとと内くるぶしをそろえて、もう一枚撮ると確かめやすくなります。');
     }
     return c;
@@ -1667,6 +1713,14 @@
     const n = Math.max(0, Math.round((100 - items.reduce((x, it) => x + it[1], 0)) / 5) * 5);
     // 差のある項目が一つでもあれば、上の点は出さない（△は80点まで、○は90点まで）
     return Math.min(n, items.some(it => it[2] === '△') ? 80 : items.some(it => it[2] === '○') ? 90 : 100);
+  }
+  // 点を比べられるのは、採点した所が前後でそろっている時だけ（膝が写っていない方は、引かれる所が少ない分だけ高く出る）。比べられない時は、その訳を返す
+  function scoreApart(a, b, na, nb) {
+    const names = (r) => (scoreItems(r.m) || []).map(it => it[0]), x = names(a), y = names(b);
+    if (!x.length || !y.length) return '';
+    const lack = (who, has, all) => { const l = all.filter(n => !has.includes(n)); return l.length ? who + 'の点には' + l.join('・').replace('右膝・左膝', '両膝') + 'が入っていません。' : ''; };
+    const why = lack(na, x, y) + lack(nb, y, x);
+    return why && why + '採点した所が違うため、点の差は出していません。';
   }
   function scoreComments(m) {
     const items = scoreItems(m);
@@ -1842,6 +1896,7 @@
 
   // 画面の左下に、スマホの傾き（水平の目印）と、向きの取り違えを出す
   function drawMarks(m, W, H) {
+    const otherWay = m.otherWay && !frozen; // 撮る前だけ。記録の写真には入れない
     if (m.phoneTilt != null) {
       const t = m.phoneTilt;
       drawLabel(t <= 1 ? 'スマホ水平 OK' : 'スマホの傾き ' + t.toFixed(1) + '°', { x: 16, y: H - 24 },
@@ -1849,11 +1904,12 @@
     }
     if (m.phonePitch != null && tiltMatters(m.view)) {
       const q = m.phonePitch;
-      drawLabel(q <= 5 ? '前後の傾き OK' : '前後の傾き ' + q.toFixed(0) + '°（見下ろし・見上げ）', { x: 16, y: H - 64 - (m.wrongSide ? 40 : 0) },
+      drawLabel(q <= 5 ? '前後の傾き OK' : '前後の傾き ' + q.toFixed(0) + '°（見下ろし・見上げ）', { x: 16, y: H - 64 - (m.wrongSide || otherWay ? 40 : 0) },
         q <= 5 ? '#7dff9a' : q <= 10 ? '#ffd54a' : '#ff6b6b');
     }
     const pickSide = m.wrongSide && /「(.+?)」を選び直す/.exec(m.wrongSide);
     if (m.wrongSide) drawLabel(pickSide ? '向きが逆です。上の「' + pickSide[1] + '」を選んでください' : '向きが逆です', { x: 16, y: H - 64 }, '#ff6b6b');
+    else if (otherWay) drawLabel('向きが逆のようです。上の「' + (m.view === 'back' ? '正面' : '後ろ') + '」を選んでください', { x: 16, y: H - 64 }, '#ff6b6b');
   }
 
   // 一枚を描く。o.ghost＝前回の写真を重ねる、o.d・o.t＝スマホの傾き、o.handles＝手直し用のつまみ
@@ -2957,7 +3013,7 @@
       statusEl.textContent = '精密な読み取りで確かめています…（初めての時は部品の読み込みに少し時間がかかります）';
       waiting(true);
       steadyReading = true; // この間は映像の解析を休み、latest を書き換えない
-      try { const hv = await heavyRead(shots.map(x => x.img)); if (hv) { lm = hv; precise = true; } } catch (e) { /* いつもの読み取りのまま */ } finally { steadyReading = false; waiting(false); }
+      try { const hv = await (source === 'photo' ? heavyOfPhoto() : heavyRead(shots.map(x => x.img))); if (hv) { lm = hv; precise = true; } } catch (e) { /* いつもの読み取りのまま */ } finally { steadyReading = false; waiting(false); }
     }
     if (!lm) { statusEl.textContent = '体が読み取れませんでした。映し直してから撮影してください。'; return false; }
     const m = computeAt(lm, world, W, H, d);
@@ -2980,7 +3036,9 @@
   async function shoot() {
     if (!nameEl.value.trim()) { alert('お名前を入れてから撮影してください。'); return; }
     if (hold || shooting) return;
+    const photo0 = photoCanvas;
     syncName();
+    if (photo0 && !photoCanvas) return; // お名前が替わって、前の方の写真を外した。その知らせを消さない
     setShooting(true);
     try {
       // お名前を入れてすぐ押した時など、まだ新しい読み取りが届いていなければ、少しだけ待つ
@@ -2989,7 +3047,12 @@
     }
     finally {
       setShooting(false);
-      if (nameLater) { nameLater = false; const said = statusEl.textContent; nameChanged(); statusEl.textContent = said; } // 記録の最中に替えたお名前は、終わってから画面に出す
+      if (nameLater) { // 記録の最中に替えたお名前は、終わってから画面に出す
+        nameLater = false;
+        const said = statusEl.textContent, photo0 = photoCanvas;
+        nameChanged();
+        if (!photo0 || /残しました/.test(said)) statusEl.textContent = said; // 記録せずに写真を外した時は、外した知らせの方を残す
+      }
     }
   }
   let nameLater = false;
@@ -3008,6 +3071,7 @@
     if (when > new Date()) { notKept(); alert('撮影日が今日より後になっています。日付を直してください。'); return; }
     // 数値が不確かになりそうなときは、記録する前に確かめる
     const issues = [];
+    if (m.otherWay) issues.push(otherWayText(m) + 'このまま記録すると、お客様の左右が逆に書かれます');
     if (m.unclear) issues.push('体の一部が画面の外か、隠れて見えにくくなっています');
     if (m.moving) issues.push('動いている最中のようです');
     if (m.turned) issues.push('顔が正面を向いていないようです');
@@ -3115,6 +3179,7 @@
       const rec = list.find(x => x.date === r.date);
       if (!rec) throw new Error('記録が見つかりません');
       if (v) rec.memo = v; else delete rec.memo;
+      rec.edited = new Date().toISOString(); // 控えと比べた時に、どちらが新しいか分かるように
       await putList(name, list);
       put(v);
       // 残す間に別の記録・別のお客様へ移っていたら、今の画面は書き換えない
@@ -3440,47 +3505,57 @@
     function withTable() {
       const rows = rowsOf(after.m), old = rowsOf(before.m);
       if (!rows.length) return cv;
-      const W = cv.width, fs = Math.round(Math.max(16, W * 0.034)), lh = Math.round(fs * 1.75), pad = Math.round(fs * 0.8);
-      const head = Math.round(lh * 1.1), out = document.createElement('canvas');
-      const g0 = out.getContext('2d');
-      const font = (b) => (b ? 'bold ' : '') + fs + 'px "Yu Gothic UI", Meiryo, sans-serif';
-      // 長い名前は折り返す
-      const c2 = W * 0.6, c3 = W * 0.78, wrapW = c2 - pad * 2;
-      g0.font = font(false);
-      const lines = rows.map(r => {
-        const words = [...withNorm(r[0])], out2 = [];
-        let cur = '';
-        words.forEach(ch => { if (g0.measureText(cur + ch).width > wrapW && cur) { out2.push(cur); cur = ch; } else cur += ch; });
-        if (cur) out2.push(cur);
-        return out2;
+      // 小さな写真では表の字が入りきらないため、幅360までは絵ごと広げる
+      const k0 = Math.max(1, 360 / cv.width), W = Math.round(cv.width * k0), picH = Math.round(cv.height * k0);
+      const out = document.createElement('canvas'), g = out.getContext('2d');
+      const apart = scoreApart(before, after, '前', '後'), title = viewLabel(after.m), headA = '前 ' + dayText(before.date), headB = '後（差）';
+      // 値の字を先に作り、幅を測ってから列の場所を決める（幅の狭い画像でも、前と後の数字が重ならぬように）
+      const cells = rows.map((r) => {
+        const o = sameRow(old, r), d = o === null || apart && r[0] === SCORE_ROW ? null : r[1] - o;
+        return [o === null ? '—' : o.toFixed(r[2]) + r[3], r[1].toFixed(r[2]) + r[3] + (d === null ? '' : '（' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + '）')];
       });
+      let fs = Math.round(Math.max(16, W * 0.034)), pad, lh, rA, wrapW, headW;
+      const font = (b, k) => (b ? 'bold ' : '') + Math.round(fs * (k || 1)) + 'px "Yu Gothic UI", Meiryo, sans-serif';
+      const wide = (b, list) => { g.font = font(b); return Math.max(...list.map(t => g.measureText(t).width)); };
+      for (;; fs--) {
+        pad = Math.round(fs * 0.8); lh = Math.round(fs * 1.75);
+        rA = Math.min(W * 0.78 - pad, W - pad * 2 - wide(true, [headB].concat(cells.map(q => q[1])))); // 「前」の列の右端
+        wrapW = Math.min(W * 0.6 - pad * 2, rA - wide(false, cells.map(q => q[0])) - pad * 2); // 項目名の幅
+        headW = rA - wide(true, [headA]) - pad * 2; // 見出しの行の、向きの名の幅
+        if (wrapW >= fs * 7 && headW >= Math.min(fs * 6, wide(true, [title])) || fs <= 11) break; // 入りきらぬほど狭ければ、字を小さくする
+      }
+      const head = Math.round(lh * 1.1);
+      // 長い名前は折り返す
+      g.font = font(false);
+      const lines = rows.map(r => wrapText(g, withNorm(r[0]), wrapW));
       const bodyH = lines.reduce((s, l) => s + Math.max(1, l.length) * lh, 0);
-      out.width = W; out.height = cv.height + pad + head + bodyH + Math.round(lh * 1.4);
-      const g = out.getContext('2d');
+      g.font = font(false, 0.75);
+      const notes = [].concat(...['※ 数値は写真から測った目安です。診断ではありません。', apart && '※ 姿勢の目安の点：' + apart]
+        .filter(Boolean).map(t => wrapText(g, t, W - pad * 2)));
+      out.width = W; out.height = picH + pad + head + bodyH + Math.round(lh * (0.6 + 0.8 * notes.length));
       g.fillStyle = '#fff'; g.fillRect(0, 0, W, out.height);
-      g.drawImage(cv, 0, 0);
-      let y = cv.height + pad;
+      g.drawImage(cv, 0, 0, W, picH);
+      let y = picH + pad;
       g.fillStyle = '#e7eef0'; g.fillRect(0, y, W, head);
       g.fillStyle = '#234'; g.font = font(true); g.textBaseline = 'middle';
-      g.fillText(viewLabel(after.m), pad, y + head / 2);
+      g.fillText(title, pad, y + head / 2, headW);
       g.textAlign = 'right';
-      g.fillText('前 ' + dayText(before.date), c3 - pad, y + head / 2);
-      g.fillText('後（差）', W - pad, y + head / 2);
+      g.fillText(headA, rA, y + head / 2);
+      g.fillText(headB, W - pad, y + head / 2);
       y += head;
-      rows.forEach((r, i) => {
-        const o = sameRow(old, r), h = Math.max(1, lines[i].length) * lh;
+      cells.forEach((q, i) => {
+        const h = Math.max(1, lines[i].length) * lh;
         if (i % 2) { g.fillStyle = '#f5f8f9'; g.fillRect(0, y, W, h); }
         g.fillStyle = '#222'; g.font = font(false); g.textAlign = 'left';
         lines[i].forEach((t, k) => g.fillText(t, pad, y + lh * (k + 0.5)));
         g.textAlign = 'right';
-        g.fillText(o === null ? '—' : o.toFixed(r[2]) + r[3], c3 - pad, y + lh / 2);
-        const d = o === null ? null : r[1] - o;
+        g.fillText(q[0], rA, y + lh / 2);
         g.font = font(true);
-        g.fillText(r[1].toFixed(r[2]) + r[3] + (d === null ? '' : '（' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + '）'), W - pad, y + lh / 2);
+        g.fillText(q[1], W - pad, y + lh / 2);
         y += h;
       });
-      g.textAlign = 'left'; g.font = Math.round(fs * 0.75) + 'px "Yu Gothic UI", Meiryo, sans-serif'; g.fillStyle = '#666';
-      g.fillText('※ 数値は写真から測った目安です。診断ではありません。', pad, y + lh * 0.7);
+      g.textAlign = 'left'; g.font = font(false, 0.75); g.fillStyle = '#666';
+      notes.forEach((t, k) => g.fillText(t, pad, y + lh * (0.7 + 0.8 * k)));
       return out;
     }
     function prepareFile() {
@@ -3706,7 +3781,7 @@
       const photo = (r, title) => '<figure><img src="' + escapeHtml(r.thumb) + '" alt="' + title + '"><figcaption>' +
         title + '<br>' + fmtDate(r.date) + (r.memo ? '<br><span class="memo">✎ ' + escapeHtml(r.memo) + '</span>' : '') + '</figcaption></figure>';
       const old = rowsOf(before.m);
-      const canAlign = !isHrv(after.m) && before.ghost && after.ghost;
+      const canAlign = !isHrv(after.m) && before.ghost && after.ghost, apart = scoreApart(before, after, '前', '後');
       compareEl.innerHTML = html +
         '<div class="photos">' + photo(before, '前') + photo(after, '後') + '</div>' +
         (canAlign ? '<div class="aligned" data-align></div>' : '') +
@@ -3715,12 +3790,13 @@
           const o = sameRow(old, r);
           if (o === null) return '<tr><td>' + escapeHtml(withNorm(r[0])) + '</td><td>—</td><td>' + r[1].toFixed(r[2]) + escapeHtml(r[3]) + '</td></tr>';
           const d = r[1] - o;
+          if (apart && r[0] === SCORE_ROW) return '<tr><td>' + escapeHtml(r[0]) + '</td><td>' + o + '点</td><td>' + r[1] + '点 <small style="color:#8a4b00">差は比べられません</small></td></tr>';
           // 角度の差は、写真の読み取りと点の合わせの誤差（約±2°）を含む。小さい差には「誤差の範囲」と添える
           const mark = r[3] === '点' ? (Math.abs(d) <= 5 ? ' <small style="color:#8a6d00">変化なし</small>' : '') : r[3] === '°' && !isHrv(after.m) ? (Math.abs(d) <= 2 ? ' <small style="color:#8a6d00">誤差の範囲</small>' : Math.abs(d) >= 5 ? ' <small style="color:#2f6f6f">確かな変化</small>' : '') : '';
           return '<tr><td>' + escapeHtml(withNorm(r[0])) + '</td><td>' + o.toFixed(r[2]) + escapeHtml(r[3]) + '</td><td>' +
             r[1].toFixed(r[2]) + escapeHtml(r[3]) + '（' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + '）' + mark + '</td></tr>';
         }).join('') +
-        '</table><p class="note">' + (isHrv(after.m) ? '※ 時間帯・食事・眠り・測る前の過ごし方でも数値が動くため、同じ条件で測ると比べやすくなります。' : '※ 撮る距離や立ち位置が違うと数値が動くため、同じ条件で撮ると比べやすくなります。写真から測る角度には約±2°の誤差があり、2°以内の差は「誤差の範囲」、5°以上の差は「確かな変化」の目安です。') + '</p>');
+        '</table>' + (apart ? '<p class="note" data-apart style="color:#8a4b00"><b>姿勢の目安の点：</b>' + escapeHtml(apart) + '</p>' : '') + '<p class="note">' + (isHrv(after.m) ? '※ 時間帯・食事・眠り・測る前の過ごし方でも数値が動くため、同じ条件で測ると比べやすくなります。' : '※ 撮る距離や立ち位置が違うと数値が動くため、同じ条件で撮ると比べやすくなります。写真から測る角度には約±2°の誤差があり、2°以内の差は「誤差の範囲」、5°以上の差は「確かな変化」の目安です。') + '</p>');
       bind();
       const box = compareEl.querySelector('[data-align]');
       if (box) showAligned(box, before, after);
@@ -3880,7 +3956,87 @@
     }
   }
 
-  // 読み込みは「足すだけ」。今ある記録は消さず、同じ日時の記録は重ねない
+  // ---- 控えと中身の違う記録 ----
+  // 控えを作った後にメモや点を直した時など、同じ日時でも中身が違うことがある。黙って捨てず、どちらを残すか選んでもらう
+  const diffEl = document.getElementById('importDiff');
+  let diffs = []; // { name＝お名前, now＝この端末の記録, old＝控えの記録 }
+  const inOrder = (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).sort().reduce((o, n) => { o[n] = x[n]; return o; }, {}) : x;
+  const asText = (x) => JSON.stringify(x === undefined ? null : x, inOrder);
+  // 中身が同じか（残した時刻だけの違いは数えない。写真は大きいので先に見る）
+  function sameInside(a, b) {
+    const rest = (r) => asText(Object.assign({}, r, { thumb: 0, ghost: 0, saved: 0, edited: 0 }));
+    return (a.thumb || '') === (b.thumb || '') && (a.ghost || '') === (b.ghost || '') && rest(a) === rest(b);
+  }
+  function whatDiffers(a, b) { // a＝この端末、b＝控え
+    const out = [], say = (t) => t ? '「' + (t.length > 24 ? t.slice(0, 24) + '…' : t) + '」' : 'なし';
+    if ((a.memo || '') !== (b.memo || '')) out.push('メモ（この端末' + say(a.memo) + '・控え' + say(b.memo) + '）');
+    if (asText(a.clientWords) !== asText(b.clientWords)) out.push('お客様に渡す画像の「ひとこと」');
+    if (groupOf(a.m) !== groupOf(b.m)) out.push('向き（この端末「' + viewLabel(a.m) + '」・控え「' + viewLabel(b.m) + '」）');
+    else if (asText(a.m) !== asText(b.m)) out.push('点の位置と数値');
+    return out.length ? out.join('、') : '写真か説明の文';
+  }
+  const touched = (r) => String(r.edited || r.saved || '');
+  const backupNewer = (d) => touched(d.old) > touched(d.now);
+  function drawDiffs() {
+    diffEl.hidden = !diffs.length;
+    diffEl.innerHTML = '';
+    if (!diffs.length) return;
+    const newer = diffs.filter(backupNewer).length;
+    diffEl.innerHTML = '<b>同じ日時で、中身の違う記録が' + diffs.length + '件あります。どちらを残しますか？</b><br>' +
+      '<small>今は、この端末の記録をそのまま残しています。控えの中身に替えたい記録にだけ、印を付けてください。替えると、その記録のこの端末での中身（メモ・点・ひとことなど）は消えます。</small>' +
+      (newer ? '<button type="button" class="sub" data-diffnew>控えの方が後で直された' + newer + '件に、まとめて印を付ける</button>' : '') +
+      '<div class="diffs">' + diffs.map((d, i) => '<label><input type="checkbox" data-diff="' + i + '"><span><b>' + escapeHtml(d.name) + '</b>　' + escapeHtml(viewLabel(d.now.m) + ' ' + fmtDate(d.now.date)) +
+        '<br>違う所：' + escapeHtml(whatDiffers(d.now, d.old)) + '<br><small>' + (backupNewer(d) ? '控えの方が、後で直されたようです。' : touched(d.now) > touched(d.old) ? 'この端末の方が、後で直されたようです。' : 'どちらが後で直されたかは分かりません。') + '</small></span></label>').join('') + '</div>' +
+      '<button type="button" data-diffgo>印を付けた記録を、控えの中身に替える</button><button type="button" class="sub" data-diffkeep>この端末の記録のままにする</button>';
+    const boxes = [...diffEl.querySelectorAll('[data-diff]')], all = diffEl.querySelector('[data-diffnew]');
+    if (all) all.addEventListener('click', () => boxes.forEach((b, i) => { if (backupNewer(diffs[i])) b.checked = true; }));
+    diffEl.querySelector('[data-diffkeep]').addEventListener('click', () => { diffs = []; drawDiffs(); backupEl.textContent = 'この端末の記録のままにしました。'; });
+    diffEl.querySelector('[data-diffgo]').addEventListener('click', () => takeBackup(diffs.filter((d, i) => boxes[i].checked)));
+  }
+  async function takeBackup(pick) {
+    if (importing || shootingBusy() || !leaveEdit()) return;
+    if (!pick.length) { alert('控えの中身に替えたい記録に、印を付けてください。替えない時は「この端末の記録のままにする」を押してください。'); return; }
+    if (!confirm('印を付けた' + pick.length + '件を、控えの中身に替えます。\nこの端末での中身（メモ・点・ひとことなど）は消えて、元に戻せません。\n\nよろしいですか？')) return;
+    importing = true;
+    closeShare();
+    let done = 0, kept = 0, failed = null;
+    const free = await saveTurn();
+    try {
+      for (const name of new Set(pick.map(d => d.name))) {
+        const list = await getList(name);
+        let hit = 0;
+        pick.filter(d => d.name === name).forEach((d) => {
+          const i = list.findIndex(r => r.date === d.now.date);
+          if (i < 0 || !sameInside(list[i], d.now)) { kept++; return; } // 選ぶ間に直した・消した記録には触らない
+          list[i] = d.old; hit++;
+        });
+        if (hit) await putList(name, list);
+        done += hit;
+      }
+    } catch (e) { failed = e; } finally { free(); importing = false; }
+    diffs = []; drawDiffs();
+    backupEl.textContent = (failed ? saveFailText(failed) : '') + (done || !failed ? done + '件を、控えの中身に替えました。' : '') + (kept ? kept + '件は、選ぶ間に直されたか消されたため、そのままにしました。' : '');
+    await afterImport('控えの中身に替えました。下の「このお客様の記録」から選べます。');
+  }
+  // 記録を書き足した・替えた後に、画面をそろえる
+  async function afterImport(note, added) {
+    if (shownRecord) {
+      shownRecord = null;
+      memoForNext(); // 書きかけのメモは消さない
+      clearStage('まだ撮影していません。', note);
+    }
+    try {
+      await renderNames();
+      await renderHistory();
+      if (nameEl.value.trim()) await showLatestCompare();
+      else if (added) backupEl.textContent += ' お名前を選ぶと比較が出ます。';
+    } catch (e) { /* 一覧は次に開いた時に出る */ }
+    updateGhost();
+    showTools();
+    checkBackup();
+  }
+
+  // 読み込みは「足すだけ」。今ある記録は消さず、同じ日時の記録は重ねない（中身が違えば、上の仕組みで選んでもらう）
   let importing = false;
   async function importBackup(f) {
     if (importing) return;
@@ -3890,6 +4046,7 @@
     if (editing) cancelEdit(false);
     closeShare();
     let added = 0, failed = null, free = null;
+    diffs = []; drawDiffs();
     try {
       const json = JSON.parse(await f.text());
       if (json.app !== 'posture-analysis' || !json.clients || typeof json.clients !== 'object') throw new Error('このアプリの控えではありません');
@@ -3903,10 +4060,15 @@
       free = await saveTurn();
       for (const [name, list] of plan) {
         const now = await getList(name);
-        const have = new Set(now.map(r => r.date));
+        const have = new Set(now.map(r => r.date)), mine = new Map(now.map(r => [r.date, r]));
         const fresh = [];
         list.forEach((r) => {
-          if (!(r && typeof r.date === 'string' && r.m && Array.isArray(r.comments) && typeof r.thumb === 'string') || have.has(r.date)) return;
+          if (!(r && typeof r.date === 'string' && r.m && Array.isArray(r.comments) && typeof r.thumb === 'string')) return;
+          if (have.has(r.date)) {
+            const cur = mine.get(r.date);
+            if (cur && !sameInside(cur, r)) { mine.delete(r.date); diffs.push({ name: name, now: cur, old: r }); }
+            return;
+          }
           have.add(r.date); // 控えの中の同じ日時の重なりも除く
           fresh.push(r);
         });
@@ -3926,21 +4088,9 @@
     backupEl.textContent = failed
       ? (e => e.name === 'QuotaExceededError' ? '端末の空き容量が足りず、途中で止まりました。' : '読み込めませんでした（' + e.message + '）。')(failed) + (added ? 'それまでの' + added + '件は読み込みました。' : '')
       : added ? added + '件の記録を読み込みました。' : '新しく足す記録はありませんでした。';
-    // 途中で止まっても、読み込めた分は画面に出す
-    if (shownRecord) {
-      shownRecord = null;
-      memoForNext(); // 書きかけのメモは消さない
-      clearStage('まだ撮影していません。', '控えを読み込みました。下の「このお客様の記録」から選べます。');
-    }
-    try {
-      await renderNames();
-      await renderHistory();
-      if (nameEl.value.trim()) await showLatestCompare();
-      else if (added) backupEl.textContent += ' お名前を選ぶと比較が出ます。';
-    } catch (e) { /* 一覧は次に開いた時に出る */ }
-    updateGhost();
-    showTools();
-    checkBackup();
+    drawDiffs();
+    if (diffs.length) backupEl.textContent += '同じ日時で中身の違う記録が' + diffs.length + '件あります。下で、どちらを残すか選んでください。';
+    await afterImport('控えを読み込みました。下の「このお客様の記録」から選べます。', added); // 途中で止まっても、読み込めた分は画面に出す
   }
 
   document.getElementById('exportBtn').addEventListener('click', exportBackup);
@@ -4059,6 +4209,7 @@
       g.textAlign = 'right'; g.fillText('前回', S - P - 300, y); g.fillText('今回', S - P - 120, y); g.textAlign = 'left';
       y += 20;
     }
+    const apart = prev ? scoreApart(prev, rec, '前回', '今回') : '';
     now.forEach((r) => {
       const o = sameRow(old, r);
       g.strokeStyle = '#ddd'; g.lineWidth = 2;
@@ -4078,7 +4229,7 @@
       if (old) {
         g.fillStyle = '#777'; g.fillText(o === null ? '—' : fmt(r, o), S - P - 300, y + 44);
         g.fillStyle = '#222'; g.fillText(fmt(r, r[1]), S - P - 120, y + 44);
-        if (o !== null) {
+        if (o !== null && !(apart && r[0] === SCORE_ROW)) {
           const d = r[1] - o;
           g.fillStyle = '#2f6f6f'; g.font = '26px ' + FONT;
           g.fillText('(' + (d >= 0 ? '+' : '') + d.toFixed(r[2]) + ')', S - P, y + 44);
@@ -4104,6 +4255,7 @@
       y += 40;
     }
     g.fillStyle = '#777'; g.font = '24px ' + FONT;
+    if (apart) wrapText(g, '※ 姿勢の目安の点：' + apart, S - P * 2).forEach((line) => { y += 36; g.fillText(line, P, y); });
     wrapText(g, isHrv(rec.m) ? NORM_NOTE + '指先の脈から読み取った自律神経の目安です。医療上の診断ではありません。' : (rec.m.beauty ? '※ 写真から読み取った体の線の目安です。体の長さとの比で、センチではありません。医療上の診断ではありません。' : '※ 写真から読み取った姿勢の目安です。医療上の診断ではありません。'), S - P * 2).forEach((line) => { y += 36; g.fillText(line, P, y); });
     y += P;
     const out = document.createElement('canvas');
@@ -4878,11 +5030,14 @@
     // 別のお客様に前のメモが付かないように消す。お名前より先に書いたメモは残す
     if (nameWas || memoFromHistory) showMemoOf(null);
     memoDraft = '';
+    // 前の方のお名前で選んだ写真は、まだ記録していなくても手放す（次の方の記録に入れない。向きを替えた時などに、また出てこない）。
+    // お名前より先に選んだ写真は、最初に入れたお名前の方のもの
+    const owner = photoFor || nameWas, wasPhoto = source === 'photo';
     nameWas = nameEl.value.trim();
-    const wasPhoto = source === 'photo';
-    // 前の方の記録に使った写真は手放す（向きを替えた時などに、また出てこないように）
-    if (photoCanvas && photoFor && photoFor !== nameWas) { setSource('camera'); frozen = false; latest = null; shootBtn.disabled = resumeBtn.disabled = true; }
-    if (had) clearStage('まだ撮影していません。', 'お客様を替えました。' + (wasPhoto ? '「写真から」で次の写真を選んでください。' : '「①カメラ開始」を押すか、下の「このお客様の記録」から選んでください。'));
+    const lost = !!(photoCanvas && owner && owner !== nameWas);
+    if (lost) { setSource('camera'); frozen = false; latest = null; shootBtn.disabled = resumeBtn.disabled = true; }
+    if (lost && !had) clearStage('まだ撮影していません。', PHOTO_OFF);
+    else if (had) clearStage('まだ撮影していません。', 'お客様を替えました。' + (wasPhoto ? '「写真から」で次の写真を選んでください。' : '「①カメラ開始」を押すか、下の「このお客様の記録」から選んでください。'));
     // 映したままお名前を替えた時。読み取りがつかえていると、替える前の映像が残っているので捨てる（次の読み取りが届いてから撮る）
     else if (source === 'camera' && running) { latest = null; readOnce = false; frames = []; }
     if (swept0) statusEl.textContent = '測る途中でお名前が替わったため、測るのをやめました。もう一度「②動きを測る」を押してください。';
