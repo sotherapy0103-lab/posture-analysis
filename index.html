@@ -2982,7 +2982,11 @@
     if (hold || shooting) return;
     syncName();
     setShooting(true);
-    try { await shootNow(nameEl.value.trim()); }
+    try {
+      // お名前を入れてすぐ押した時など、まだ新しい読み取りが届いていなければ、少しだけ待つ
+      for (const t0 = performance.now(); source === 'camera' && running && !frozen && !latest && !readOnce && performance.now() - t0 < 3000;) await new Promise(ok => setTimeout(ok, 40));
+      await shootNow(nameEl.value.trim());
+    }
     finally {
       setShooting(false);
       if (nameLater) { nameLater = false; const said = statusEl.textContent; nameChanged(); statusEl.textContent = said; } // 記録の最中に替えたお名前は、終わってから画面に出す
@@ -4879,6 +4883,8 @@
     // 前の方の記録に使った写真は手放す（向きを替えた時などに、また出てこないように）
     if (photoCanvas && photoFor && photoFor !== nameWas) { setSource('camera'); frozen = false; latest = null; shootBtn.disabled = resumeBtn.disabled = true; }
     if (had) clearStage('まだ撮影していません。', 'お客様を替えました。' + (wasPhoto ? '「写真から」で次の写真を選んでください。' : '「①カメラ開始」を押すか、下の「このお客様の記録」から選んでください。'));
+    // 映したままお名前を替えた時。読み取りがつかえていると、替える前の映像が残っているので捨てる（次の読み取りが届いてから撮る）
+    else if (source === 'camera' && running) { latest = null; readOnce = false; frames = []; }
     if (swept0) statusEl.textContent = '測る途中でお名前が替わったため、測るのをやめました。もう一度「②動きを測る」を押してください。';
     // 前の方の記録と比較は、読み込みを待たずにすぐ外す（待つ間に触って、取り違えぬように）
     histEl.innerHTML = ''; histNow = [];
