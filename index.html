@@ -82,6 +82,7 @@
   .picks select{font-size:16px;padding:8px;border:1px solid #bbb;border-radius:6px;width:100%;background:#fff}
   textarea{font-size:16px;padding:8px;width:100%;box-sizing:border-box;border:1px solid #bbb;border-radius:6px;margin-top:4px;font-family:inherit;resize:vertical}
   .memo{color:#2f4f4f}
+  #memoNote button{display:block;font-size:14px;padding:9px 12px;margin:6px 0 0;text-align:left}
   #memoAsk{position:fixed;inset:0;z-index:9000;background:rgba(20,40,40,.75);display:flex;align-items:center;justify-content:center;padding:16px}
   #memoAsk>div{background:#fff;color:#222;border-radius:14px;max-width:480px;width:100%;max-height:90vh;overflow:auto;padding:16px 18px;box-sizing:border-box;font-size:15px;line-height:1.7;overflow-wrap:anywhere}
   #memoAsk>div{outline:none}
@@ -413,6 +414,7 @@
   });
   const isSquat = (id) => id === 'squatSide' || id === 'squatFront';
   const isNeck = (id) => id.indexOf('neck') === 0;
+  const isNeckView = (v) => !!(v && v.motion && isNeck(v.motion));
   const partOf = (id) => isNeck(id) ? 'neck' : isSquat(id) ? 'leg'
     : ['banzaiSide', 'banzaiFront', 'banzai', 'keppatsu', 'kettai'].includes(id) ? 'shoulder' : 'trunk';
   Object.keys(MOTIONS).forEach((id) => {
@@ -855,10 +857,28 @@
     const top = look(ear.x - len * 0.2, ear.y - len * 0.32, len * 0.4, len * 0.26); // 耳の上が一色なら、頭の形そのものが無い
     return !!top && top.h >= len * 0.12 && top.one >= 0.99;
   }
-  const NO_HEAD = '頭が写っていないか、隠れているため、頭の前後ずれは';
-  // 頭が写っていなければ、頭の前後ずれを出さない（表・点・絵・渡す画像のどれにも入れない）。img＝塗りつぶしも確かめる写真、hid＝もう分かっている時
+  const noHeadWhy = (m) => '頭が写っていないか、隠れているため、' + (m.rows ? '首の角度は' : '頭の前後ずれは');
+  // 首の検査で、角度に使う頭の点：屈曲・伸展＝カメラ側の耳と目、側屈＝両耳、回旋＝鼻先
+  const neckHead = (v) => v.dir ? (v.dir === 1 ? [8, 5] : [7, 2]) : /Rot/.test(v.motion) ? [0] : [7, 8];
+  // 首の検査で頭を見分ける点の組 [耳, 肩, 腰]。正面から撮る検査は左右とも見る
+  const neckSets = (v) => v.dir === 1 ? [[8, 12, 24]] : v.dir ? [[7, 11, 23]] : [[7, 11, 23], [8, 12, 24]];
+  const neckPainted = (img, lm, W, H, v) => neckSets(v).every(ids => headPainted(img, lm, W, H, ids));
+  function neckHidden(img, lm, W, H, v) {
+    const out = (q) => q.x < 0 || q.x > 1 || q.y < 0 || q.y > 1;
+    return neckHead(v).some(i => out(lm[i])) || neckSets(v).some(ids => headCut(lm, W, H, ids)) ||
+      neckSets(v).some(([, sh, hip]) => (lm[hip].y - lm[sh].y) * H < -0.5 * torsoOf(lm, W, H)) || // 体が逆さに読まれている
+      !!img && neckPainted(img, lm, W, H, v);
+  }
+  // 頭が写っていなければ、頭の前後ずれと首の角度を出さない（表・点・絵・比べ・渡す画像のどれにも入れない）。img＝塗りつぶしも確かめる写真、hid＝もう分かっている時
   function gateHead(m, img, lm, W, H, hid) {
     const v = VIEWS[m.view];
+    if (isNeckView(v)) {
+      if (!hid && !neckHidden(img, lm, W, H, v)) return m;
+      m.noHead = true;
+      m.rows = [];
+      m.unclear = unclearOf(lm, v.dir ? [v.arm[0]] : [11, 12]); // 頭の知らせは別に出すので、肩だけで見る
+      return m;
+    }
     if (!v || !v.side || typeof m.headFwd !== 'number') return m;
     if (Math.abs(m.lean) > 60) { m.apart = true; delete m.precise; } // 立っている・座っている体が、逆さに読まれている
     if (hid || m.apart || headCut(lm, W, H, v.ids) || img && headPainted(img, lm, W, H, v.ids)) {
@@ -1377,6 +1397,7 @@
   function motionComments(m, list, day) {
     const c = [];
     const v = VIEWS[m.view], id = v.motion;
+    if (m.noHead) return ['痛みの出る手前で止めて撮ってください。']; // 首の検査で、頭が写っていない時
     if (id === 'banzai') {
       const r = m.rows[0][1], l = m.rows[1][1], d = r - l;
       if (Math.min(r, l) < 20 && Math.abs(d) >= 10) c.push('片腕だけ上げているようです。左右を比べるには、両腕を上げてもらってください。');
@@ -1426,7 +1447,7 @@
     }
     // お客様向け：前回（同じ検査・同じ立位／座位）と比べた動きの変わり方
     const when = day || new Date();
-    const prev = list && list.filter(r => groupOf(r.m) === groupOf(m) && r.date < when.toISOString()).pop();
+    const prev = list && list.filter(r => groupOf(r.m) === groupOf(m) && r.date < when.toISOString() && !r.m.noHead).pop(); // 頭が写っておらず、角度の無い記録とは比べない
     const moved = rowsOf(m).filter(r => swept(r) && r[3] === '°');
     if (prev && moved.length) {
       const pd = new Date(prev.date), same = pd.toDateString() === when.toDateString();
@@ -1456,6 +1477,12 @@
     const p = (i) => ({ x: lm[i].x * W, y: lm[i].y * H });
     const v = VIEWS[m.view];
     if (isNeck(v.motion)) {
+      if (m.noHead) { // 頭が写っていない時は、肩（横からは肩と腰）だけを描く
+        const [a, b] = v.dir ? [v.arm[0], v.arm[4]] : [11, 12];
+        drawLine(p(a), p(b), v.dir ? '#ffb020' : '#00e5a8', 5);
+        (v.dir ? [a] : [a, b]).forEach(i => drawDot(p(i), '#ffffff'));
+        return;
+      }
       if (v.dir) {
         const right = v.dir === 1;
         const ear = p(right ? 8 : 7), eye = p(right ? 5 : 2), sh = p(v.arm[0]), hip = p(v.arm[4]);
@@ -1687,7 +1714,7 @@
     if (m.otherWay) c.push('※ ' + otherWayText(m) + '向きが違うと、お客様の左右が逆に書かれます。上の「' + (m.view === 'back' ? '正面' : '後ろ') + '」を選び直してください。');
     if (m.headOut) c.push('※ ' + headOutText(m) + '向きが違うと、お客様の左右が逆に書かれます。自動の点もずれやすいので、できれば頭まで入れて撮ってください。');
     else if (m.apart) c.push('※ ' + APART + '「点を直す」で肩・骨盤・膝・足首の点を合わせるか、頭まで入れて撮り直してください。');
-    if (m.noHead) c.push('※ ' + NO_HEAD + '出していません。測る時は、頭まで入れて撮ってください。');
+    if (m.noHead) c.push('※ ' + noHeadWhy(m) + '出していません。測る時は、頭まで入れて撮ってください。');
     if (m.flipNote) c.push('※ ' + m.flipNote);
     if (m.unclear) c.push('※ 体の一部が画面の外か、隠れて見えにくくなっています。その部分の数値は不確かです。');
     if (m.moving) c.push('※ 動いている最中のようです。止まってから撮ってください。');
@@ -1920,6 +1947,7 @@
   function showResult(m, comments, record) {
     const shown = record ? record.m : m;
     metricsEl.innerHTML = (isHrv(shown) ? '' : '向き：') + viewLabel(shown) + '<br>' +
+      (shown.noHead && shown.rows ? '首の角度：頭が写っていないため、出していません' : '') +
       rowsOf(shown).map(r => escapeHtml(r[0] + '：' + (roughNow && !record && r[3] === '°' ? deg(r[1]) : r[1].toFixed(r[2])) + r[3]) +
         (shown.spread && typeof shown.spread[r[0]] === 'number' ? '<small style="color:#6a7a86">（揺れ ±' + shown.spread[r[0]].toFixed(r[2] > 1 ? 2 : 1) + r[3] + '）</small>' : '') +
         (NORMS[r[0]] ? '<br><small style="color:#2f6f6f">　' + escapeHtml(NORMS[r[0]]) + '</small>' : '')).join('<br>') +
@@ -2003,7 +2031,7 @@
   // 画面の左下に、スマホの傾き（水平の目印）と、向きの取り違えを出す
   function drawMarks(m, W, H) {
     const otherWay = m.otherWay && !frozen; // 撮る前だけ。記録の写真には入れない
-    const unsure = frozen ? '' : m.noHead ? '頭が写っていないため、頭の前後ずれは測れません' : m.headOut ? '頭が写っていないため、向きを確かめられません' : m.apart ? '体の点を確かに読み取れていません' : '';
+    const unsure = frozen ? '' : m.noHead ? '頭が写っていないため、' + (m.rows ? '首の角度' : '頭の前後ずれ') + 'は測れません' : m.headOut ? '頭が写っていないため、向きを確かめられません' : m.apart ? '体の点を確かに読み取れていません' : '';
     if (m.phoneTilt != null) {
       const t = m.phoneTilt;
       drawLabel(t <= 1 ? 'スマホ水平 OK' : 'スマホの傾き ' + t.toFixed(1) + '°', { x: 16, y: H - 24 },
@@ -2184,7 +2212,7 @@
     ctx.lineWidth = 3 * k; ctx.strokeStyle = '#ffffff';
     ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
   }
-  const POINT_NAMES = { 0: '鼻', 7: '左耳', 8: '右耳', 11: '左の肩（肩峰）', 12: '右の肩（肩峰）', 13: '左ひじ', 14: '右ひじ', 15: '左手首', 16: '右手首',
+  const POINT_NAMES = { 0: '鼻', 2: '左目', 5: '右目', 7: '左耳', 8: '右耳', 11: '左の肩（肩峰）', 12: '右の肩（肩峰）', 13: '左ひじ', 14: '右ひじ', 15: '左手首', 16: '右手首',
     23: '左の股関節', 24: '右の股関節', 33: '左の腰（腸骨稜）', 34: '右の腰（腸骨稜）', 25: '左膝', 26: '右膝', 27: '左足首', 28: '右足首' };
   // 記録した時の向き・座位で数値を出し直す
   function recompute(lm, world, base, W, H) {
@@ -2198,7 +2226,7 @@
       if (base.fromPhoto) m.fromPhoto = true;
       if (base.precise) m.precise = true;
       if (base.apart) delete m.otherWay;
-      if (base.earSet || editing && editing.ear) m.earSet = true; // 耳の点を手で置いた時は、その点で頭の前後ずれを出す
+      if (base.earSet || editing && editing.ear) m.earSet = true; // 頭の点を手で置いた時は、その点で頭の前後ずれ・首の角度を出す
       else gateHead(m, null, lm, W, H, editing && editing.noHead);
       if (isFaceView(base.view)) m.eyes = base.eyes; // 目の開きは撮った5秒の真ん中の値。点の手直しでは変えない
       if (base.beauty) m.beauty = isFaceView(base.view) ? faceBeauty(lm, W, H) : beautyFromLm(base.beauty, lm); // 美容の線は、手で動かした端から出し直す（動かさなければそのまま）
@@ -2287,14 +2315,22 @@
       list: editList, drag: null, sel: null
     };
     const bs = VIEWS[base.view] || {};
-    editing.noHead = !!bs.side && !base.earSet && (!!base.noHead || headPainted(shot.img, shot.lm, W, H, bs.ids));
+    editing.noHead = (!!bs.side || isNeckView(bs)) && !base.earSet && (!!base.noHead || (bs.side ? headPainted(shot.img, shot.lm, W, H, bs.ids) : neckPainted(shot.img, shot.lm, W, H, bs)));
     view.classList.add('editing');
     showTools();
     editPaint(false);
     statusEl.textContent = isFaceView(shownRecord.m.view) ? '黄色の丸か、その少し下を指で触って動かすと、点を直せます（点は指の動きの半分だけ動き、隅の拡大鏡で位置を確かめられます）。合わせる所は、目尻・眉の山の下・口角・あご先です（美容では、額の上の端・頬の端・えらも）。触った点は、画像の下の矢印で1画素ずつ動かせます。終わったら「直し終える」を押してください。' : '黄色の丸か、その少し下を指で触って動かすと、点を直せます（点は指の動きの半分だけ動き、隅の拡大鏡で位置を確かめられます）。合わせる所は、肩＝肩峰、腰の黄色＝腸骨稜（腰骨の上のふち・骨盤の傾き）、桃色＝股関節（膝の向き）、膝・足首＝見た目の中心です。美容の線（ピンク・紫など）は、色の付いた小さい丸で、体の輪郭に合わせられます（胸の線は上から順の丸。3つ目がトップ、5つ目がアンダーの高さ）。触った点は、画像の下の矢印で1画素ずつ動かせます。終わったら「直し終える」を押してください。';
+    // 頭が写っていないとみなした首の検査：写っている写真だった時の、直し方
+    if (editing.noHead && isNeckView(bs)) statusEl.textContent = '頭が写っている写真なら、' + (bs.dir ? '耳と目の点を両方とも' : /Rot/.test(bs.motion) ? '鼻の点を' : '両耳の点を') + '合わせ直すと、首の角度が出ます。' + statusEl.textContent;
   }
-  // 横向きで、耳の点を手で動かしたか
-  function earByHand(i) { const v = VIEWS[editing.base.view] || {}; if (v.side && i === v.ids[0]) editing.ear = true; }
+  // 頭の点を手で動かしたか。横向きは耳の点、首の検査は角度に使う頭の点すべて
+  function earByHand(i) {
+    const v = VIEWS[editing.base.view] || {}, need = isNeckView(v) ? neckHead(v) : v.side ? [v.ids[0]] : [];
+    if (!need.includes(i)) return;
+    const by = editing.byHand = editing.byHand || {};
+    by[i] = true;
+    if (need.every(k => by[k])) editing.ear = true;
+  }
   function editPaint(recalc) {
     const W = view.width, H = view.height;
     if (recalc) editing.m = recompute(editing.lm, shot.world, editing.base, W, H);
@@ -3040,7 +3076,8 @@
   function sweepScore(m) { return m.rows.filter(r => swept(r)).reduce((s, r) => s + r[1], 0); }
   function sweepStep() {
     const m = latest;
-    if (!m || m.unclear || m.wrongSide) return;
+    if (m && m.noHead) sweep.noHead = true;
+    if (!m || m.unclear || m.wrongSide || m.noHead) return;
     const sc = sweepScore(m), now = performance.now();
     // 首の回旋：肩幅が測り始めより25%以上狭い時は体ごと回っている。その瞬間は最大に選ばぬ
     let turned = false;
@@ -3070,7 +3107,7 @@
     // 測る途中で過去の記録を開いた時などは、撮影ボタンを押せぬままにする
     shootBtn.disabled = frozen || !running;
     if (!ok || frozen || !running) { statusEl.textContent = guideText(); showTools(); return; }
-    if (!s.best) { statusEl.textContent = '体がうまく読み取れませんでした。映し直して、もう一度測ってください。'; showTools(); return; }
+    if (!s.best) { statusEl.textContent = s.noHead ? '頭が写っていないため、首の角度を測れませんでした。頭まで映して、もう一度測ってください。' : '体がうまく読み取れませんでした。映し直して、もう一度測ってください。'; showTools(); return; }
     // 一番大きかった瞬間を撮影したことにして、いつもの記録の流れに渡す
     latest = s.best.m;
     latest.moving = false;
@@ -3088,7 +3125,7 @@
     // 確かめの小窓で「記録しない」を選んだ時に、「あと0秒」の表示が残らぬようにする
     statusEl.textContent = guideText();
     if (nameEl.value.trim() !== nameWas) { pendingSeries = null; latest = null; nameChanged(); return; } // 測る間にお名前が替わっていた
-    shoot();
+    shoot(s.memo);
   }
   sweepBtn.addEventListener('click', () => {
     if (sweep) { endSweep(false); return; }
@@ -3098,7 +3135,7 @@
     if (memoAsking()) { statusEl.textContent = MEMO_FIRST; return; }
     frames = [];
     const t0 = performance.now();
-    sweep = { start: t0, end: t0 + SWEEP_SEC * 1000, best: null, timer: null, samples: [], lastSample: 0 };
+    sweep = { start: t0, end: t0 + SWEEP_SEC * 1000, best: null, timer: null, samples: [], lastSample: 0, memo: memoEl.value };
     sweep.timer = setInterval(() => {
       if (!sweep) return;
       if (frozen || !running) endSweep(false);
@@ -3154,14 +3191,15 @@
     return true;
   }
   // 記録の最中は、二度押し・向きやお客様の切り替えを受け付けない（二重の記録や取り違えを防ぐ）
-  async function shoot() {
+  async function shoot(memo0) { // memo0＝「動きを測る」を押した時のメモ
     if (!nameEl.value.trim()) { alert('お名前を入れてから撮影してください。'); return; }
     if (hold || shooting) return;
     const photo0 = photoCanvas;
     syncName();
     if (photo0 && !photoCanvas) return; // お名前が替わって、前の方の写真を外した。その知らせを消さない
     if (memoAsking()) { statusEl.textContent = MEMO_FIRST; return; }
-    memoWho = nameWas; memoHeld = null;
+    memoWho = nameWas; memoHeld = null; shotRecord = null;
+    memoShot = (typeof memo0 === 'string' ? memo0 : memoEl.value).trim();
     setShooting(true);
     try {
       // お名前を入れてすぐ押した時など、まだ新しい読み取りが届いていなければ、少しだけ待つ
@@ -3173,9 +3211,15 @@
       if (nameLater) { // 記録の最中に替えたお名前は、終わってから画面に出す
         nameLater = false;
         const said = statusEl.textContent, photo0 = photoCanvas;
-        memoReady = memoWho === nameEl.value.trim(); // 替えた後に書いたメモは、次の方の分なので残す
+        // 替えた後に書いたメモは、次の方の分なので残す。替える前に、まるごと書き替えていた文は、どなたの分かを尋ねる
+        const late = memoLate(), name0 = nameWas;
+        if (shotRecord && nameEl.value.trim() !== name0) keepMemo(name0, shotRecord);
+        if (late) { clearTimeout(memoWait); memoLeft = null; }
+        memoReady = memoWho === nameEl.value.trim() && !(late && memoEl.value === memoHeld);
         nameChanged();
         memoReady = false;
+        // 空にしただけの時と、さらに次の方の分として書き進めていた時は、尋ねずに、前の方の記録を元のメモのままにする
+        if (late && shotRecord && !memoAsking()) { memoKept = null; writeMemo(name0, shotRecord, memoShot).catch(() => { /* 書けない時は、書き替えた文が残る */ }); }
         if (!photo0 || /残しました/.test(said)) statusEl.textContent = said; // 記録せずに写真を外した時は、外した知らせの方を残す
       }
     }
@@ -3199,7 +3243,7 @@
     if (m.otherWay) issues.push(otherWayText(m) + 'このまま記録すると、お客様の左右が逆に書かれます');
     if (m.askWay) issues.push(headOutText(m) + '違うまま記録すると、お客様の左右が逆に書かれます。自動の点もずれやすいので、できれば頭まで入れて撮り直してください');
     else if (m.apart && !m.headOut) issues.push(APART + '頭まで入れて撮り直すか、記録した後に「点を直す」で合わせてください');
-    if (m.noHead) issues.push(NO_HEAD + '記録に入りません。測る時は、頭まで入れて撮り直してください');
+    if (m.noHead) issues.push(noHeadWhy(m) + '記録に入りません。測る時は、頭まで入れて撮り直してください');
     if (m.unclear) issues.push('体の一部が画面の外か、隠れて見えにくくなっています');
     if (m.moving) issues.push('動いている最中のようです');
     if (m.turned) issues.push('顔が正面を向いていないようです');
@@ -3227,14 +3271,16 @@
     const thumb = thumbnail();
     const ghost = smallJpeg(img, 720, 0.7); // 次回に重ねる・前後を並べるための、線のない写真
 
-    let list, record;
+    let list, record, back = null;
     const free = await saveTurn();
     try {
       list = await getList(name);
       record = { date: when.toISOString(), saved: new Date().toISOString(), m: m, comments: makeComments(m, list, when), thumb: thumb, ghost: ghost,
         al: alignPts(read.lm, !!(VIEWS[m.view] || VIEWS[currentView]).face) };
-      const memo = (memoHeld === null ? memoEl.value : memoHeld).trim(); // 最中にお名前が替わっていたら、取っておいた方（欄は次の方の分）
+      if (nameEl.value.trim() === name) holdMemo(); // お名前を元の方へ打ち直していたら、欄のメモもその方の分に戻す
+      const memo = memoLate() ? memoShot : memoOfThis(); // 最中に、別の文に替えてからお名前を替えていたら、押した時の文
       if (memo) record.memo = memo;
+      back = keepFirst(name, list, memoShot, memo);
       keeping = { name: name, record: record };
       if (pendingSeries && pendingSeries.m === m) { const s = Object.assign({}, pendingSeries); delete s.m; record.series = s; }
       pendingSeries = null;
@@ -3255,12 +3301,14 @@
       showTools();
       return;
     } finally { keeping = null; free(); }
+    shotRecord = record;
     // 記録をブラウザの都合で消されにくくする（効くかどうかは端末しだい）
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
     // 記録の最中にお名前が替わっていたら、今のお客様の画面は上書きしない（別の方の写真や数値が混ざらぬように）
     if (nameEl.value.trim() !== name) {
       if (source === 'photo') photoFor = name;
+      keepMemo(name, record);
       await renderHistory();
       renderNames();
       checkBackup();
@@ -3268,12 +3316,14 @@
       return;
     }
     if (source === 'photo') photoFor = name;
+    holdMemo();
     shownRecord = record;
     shot = { name: name, date: record.date, img: img, lm: read.lm, world: read.world, hz: read.hz };
     memoNote.textContent = record.memo ? 'メモも一緒に残しました。' : '';
     memoFromHistory = false; // 続けて撮る記録にも、同じメモを付けられるように残す
-    memoKept = { name: name, r: record, memo: record.memo || '', now: record.memo || '' };
+    keepMemo(name, record);
     catchUpMemo(record);
+    if (back) sayFirst(back); else if (record.memo) sayMemo(record, record.memo, memoNote.textContent);
     showResult(m, record.comments, null);
     renderCompare(list, record);
     showTools();
@@ -3290,17 +3340,66 @@
   let keeping = null; // 今まさに書き込んでいる記録と、そのお名前。書き込む間に書き替えたメモの行き先
   // 記録の最中にお名前が替わったら、欄のメモは今記録している方の物として取っておき、欄を空ける（次の方のメモと混ぜない）。お名前を戻したら、欄にも戻す
   let memoHeld = null, memoWho = '', memoReady = false; // memoWho＝記録の最中、欄がどなたの分か
+  let memoShot = '', shotRecord = null; // memoShot＝撮影を押した時のメモ、shotRecord＝今の撮影で残した記録
+  // 書き足しでなく、別の文に替えたか（空にした時と、空の欄に初めて書いた時も入る）
+  const other = (was, now) => now !== was && !(was && now.includes(was));
+  const rewrote = (was, now) => !!now && other(was, now);
+  const memoOfThis = () => (memoHeld === null ? memoEl.value : memoHeld).trim(); // 今記録している方の欄の文。お名前が替わっていたら、取っておいた方（欄は次の方の分）
+  // 撮影を押した後に、メモを別の文に替えてから、お名前を替えたか（お名前を打っている途中も）。次の方のために先に替えたのかもしれない
+  const memoLate = () => nameEl.value.trim() !== nameWas && other(memoShot, memoOfThis());
   function holdMemo() {
     const n = nameEl.value.trim();
     if (n === memoWho) return;
-    if (memoWho === nameWas) memoHeld = memoEl.value;
+    const first = memoWho === nameWas, same = first || memoEl.value === memoHeld;
+    if (first) memoHeld = memoEl.value;
     memoWho = n;
-    memoEl.value = n === nameWas ? memoHeld : '';
+    memoEl.value = n === nameWas || memoLate() && same ? memoHeld : ''; // どなたの分か分からない文は欄に残し、記録が済んでから尋ねる
     if (n === nameWas) memoHeld = null;
     memoNote.textContent = '';
   }
   // 書き込む間に書き足して、まだ欄を離れていない分も、その記録に残す
   function catchUpMemo(rec) { if (memoEl.value.trim() !== (rec.memo || '')) memoEl.dispatchEvent(new Event('change')); }
+  // 記録した直後の控え（memoKept）を作る。元の文は、撮影を押した時のメモ。最中に書き足した時と、空の欄に書いた時は、その文
+  function keepMemo(name, r) {
+    const now = memoOfThis(), late = memoLate();
+    memoKept = { name: name, r: r, memo: late || memoShot && other(memoShot, now) ? memoShot : now, now: now, late: late };
+  }
+  // 同じ方を続けて撮る間に、メモを別の文に替えていたら（施術前→施術後など）、前の記録のメモは元の文に戻す。替えた文は、これから残す記録の物。
+  // 書き足しは、今までどおり両方に残す。list＝これから書き込むこの方の記録、shot＝撮影を押した時のメモ、memo＝これから残す記録のメモ
+  function keepFirst(name, list, shot, memo) {
+    const k = memoKept;
+    if (!k || k.name !== name || !k.memo || !other(k.memo, k.now) || ![shot, memo].some(t => t && t.includes(k.now))) return null;
+    const rec = list.find(x => x.date === k.r.date), j = leftMemo();
+    if (!rec) return null;
+    if (memoLeft && memoLeft.r.date === k.r.date) { clearTimeout(memoWait); memoLeft = null; }
+    if (j && j.d === k.r.date) safeLS.remove(MEMO_KEY);
+    if ((rec.memo || '') !== k.memo) { rec.memo = k.memo; rec.edited = new Date().toISOString(); }
+    return { name: name, r: k.r, was: k.memo, now: memo || shot };
+  }
+  const cutMemo = (s) => '「' + (s.length > 40 ? s.slice(0, 40) + '…' : s) + '」';
+  // メモの知らせに、押せる釦を一つ添える
+  function noteWith(text, label, act) {
+    memoNote.textContent = text;
+    const b = memoNote.appendChild(document.createElement('button'));
+    b.type = 'button'; b.className = 'sub'; b.textContent = label; b.onclick = act;
+  }
+  // 前の記録のメモを元に戻したことを知らせる。前の記録も直すつもりだった時のために、替える釦を添える
+  function sayFirst(b) {
+    const at = '前の記録（' + fmtDate(b.r.date) + '）のメモ';
+    twinsOf(b.r).forEach((o) => { o.memo = b.was; });
+    noteWith(memoNote.textContent + at + 'は、元の' + cutMemo(b.was) + 'のままです。', '前の記録のメモも、同じ文に替える', async () => {
+      memoNote.textContent = '';
+      try {
+        const got = await writeMemo(b.name, b.r, b.now);
+        if (!got) throw new Error('記録が見つかりません');
+        if (nameEl.value.trim() !== b.name) return;
+        memoNote.textContent = at + 'も、' + cutMemo(b.now) + 'に替えました。';
+        const cur = shownRecord && got.list.find(x => x.date === shownRecord.date);
+        if (cur) renderCompare(got.list, cur);
+        renderHistory();
+      } catch (e) { memoNote.textContent = 'メモを残せませんでした（' + e.message + '）。'; }
+    });
+  }
   let memoFromHistory = false; // 欄の文字が、過去の記録を開いて出したものか
   function showMemoOf(r) {
     memoEl.value = (r && r.memo) || '';
@@ -3313,7 +3412,12 @@
   // 打ったメモは、欄を離れる前から残す。一文字ごとに控え（MEMO_KEY）へ書き、指が止まったら記録へも移す。
   // 欄の外を押さずに頁を閉じても、次に開いた時に、控えから記録へ移す（restoreMemo）
   const MEMO_KEY = 'posture-memo-v1';
-  const memoSaid = (r, v) => v ? 'メモを残しました（' + fmtDate(r.date) + 'の記録）。' : 'メモを消しました。';
+  // 残した知らせ。撮ったばかりの記録のメモをまるごと書き替えた時は、続けて撮るとどうなるかも書き、替えたままにする釦を添える
+  function sayMemo(r, v, head) { // head＝記録した時の知らせ
+    const k = memoKept, text = head || (v ? 'メモを残しました（' + fmtDate(r.date) + 'の記録）。' : 'メモを消しました。');
+    if (memoFromHistory || !k || k.r.date !== r.date || !k.memo || !rewrote(k.memo, v)) { memoNote.textContent = text; return; }
+    noteWith(text + '続けて撮ると、この文は次の記録に付き、この記録のメモは元の' + cutMemo(k.memo) + 'に戻ります。', 'この記録のメモを、替えたままにする', () => { k.memo = k.now; memoNote.textContent = text; });
+  }
   let memoLeft = null, memoWait = 0; // まだ記録へ移していない文 { name＝お名前, r＝記録, v＝文 }
   // 今の欄の文字が、どなたのどの記録の物か。これから撮る分の下書きなら null
   function memoOwner() {
@@ -3348,7 +3452,7 @@
     if (!o || !o.v && !all) return;
     memoLeft = null;
     writeMemo(o.name, o.r, o.v).then((got) => {
-      if (got && isShown(o.r) && nameEl.value.trim() === o.name && memoEl.value.trim() === o.v) memoNote.textContent = memoSaid(o.r, o.v);
+      if (got && isShown(o.r) && nameEl.value.trim() === o.name && memoEl.value.trim() === o.v) sayMemo(o.r, o.v);
     }).catch(() => { /* 控えは残るので、欄を離れた時か、次に開いた時に、もう一度移す */ });
   }
   function restoreMemo() {
@@ -3361,7 +3465,7 @@
     if (!shownRecord) HRV.memo(nameEl.value.trim(), v); // 脈を測る間に書いたメモも、その記録に残す
     if (!o) return;
     if (memoLeft && memoLeft.r.date !== o.r.date) saveLeft();
-    if (memoKept && memoKept.r.date === o.r.date) memoKept.now = v;
+    if (memoKept && memoKept.r.date === o.r.date) { memoKept.now = v; if (memoFromHistory) memoKept.memo = v; } // 一覧から開いて直した文は、その記録の物
     memoLeft = { name: o.name, r: o.r, v: v };
     if (v) safeLS.set(MEMO_KEY, JSON.stringify({ n: o.name, d: o.r.date, t: v })); else safeLS.remove(MEMO_KEY); // 書き替えの途中で空のまま閉じても、元のメモは消さない
     clearTimeout(memoWait);
@@ -3374,7 +3478,11 @@
     if (!o) { memoNote.textContent = v ? '記録した時に、このメモも一緒に残ります。' : ''; return; }
     const { name, r, now } = o;
     // 書き足しなら新しい文を、まるごとの書き替えなら元の文を覚えておく（すぐ後でお名前を替えた時に、どなたの分かを尋ねるため）
-    if (memoKept && memoKept.r.date === r.date) { memoKept.now = v; if (!memoKept.memo || v.includes(memoKept.memo)) memoKept.memo = v; }
+    if (memoKept && memoKept.r.date === r.date) {
+      memoKept.now = v;
+      if (memoFromHistory || !memoKept.memo || v.includes(memoKept.memo)) memoKept.memo = v;
+    }
+    const same = (r.memo || '') === v; // 文は替わらず、欄を離れただけ。前の記録の知らせと釦を消さない
     try {
       const got = await writeMemo(name, r, v);
       if (!got && now) { memoNote.textContent = v ? '記録した時に、このメモも一緒に残ります。' : ''; return; } // 記録そのものが残せなかった。撮り直した時に残る
@@ -3382,7 +3490,7 @@
       // 残す間に別の記録・別のお客様へ移っていたら、今の画面は書き換えない
       if (!isShown(r) || nameEl.value.trim() !== name) { renderHistory(); return; }
       if (turn === memoTurn && document.activeElement !== memoEl) memoEl.value = v;
-      memoNote.textContent = memoSaid(r, v);
+      if (!same || !memoNote.firstElementChild) sayMemo(r, v);
       renderCompare(got.list, got.rec);
       renderHistory();
     } catch (e) {
@@ -3393,31 +3501,35 @@
   // ---- 書き替えたメモが、どなたの分か ----
   // 記録した後に、メモをまるごと別の文に書き替えてから、お名前を替えた時。次の方のために先に書いた文かもしれないので、
   // 前の方の記録は元のメモに戻し、書き替えた文は欄に残して、どなたの分かを尋ねる（黙って替えると、二人のメモが混ざる）
-  let memoKept = null; // 一番新しく撮った記録と、それに残したメモ { name, r＝記録, memo＝元の文, now＝今の文 }
+  // 一番新しく撮った記録と、それに残したメモ { name, r＝記録, memo＝元の文（撮影を押した時）, now＝今の文, late＝記録の最中に、メモを替えてからお名前も替えた }
+  let memoKept = null;
   const memoAsk = document.getElementById('memoAsk');
   const memoAsking = () => !memoAsk.hidden;
   const MEMO_FIRST = 'メモがどなたの分かを選んでから、もう一度押してください。';
   function movedMemo() {
     const k = memoKept, v = memoEl.value.trim(); // 「もう一度撮る」を押した後でも、欄に同じ文が残っていれば尋ねる
-    if (!k || k.name !== nameWas || memoFromHistory || memoReady || !k.memo || !v || v !== k.now || v.includes(k.memo)) return null;
-    return { name: k.name, r: k.r, was: k.memo, now: v };
+    if (!k || k.name !== nameWas || memoFromHistory || memoReady || !v || v !== k.now) return null;
+    // 記録の最中に、メモ、お名前の順で替えた時だけは、元のメモが空でも尋ねる（どちらの方の分か、分からないため）
+    return k.late || k.memo && rewrote(k.memo, v) ? { name: k.name, r: k.r, was: k.memo, now: v, late: k.late } : null;
   }
   function askMemo(q, to) {
-    const el = (id) => document.getElementById(id), cut = (s) => '「' + (s.length > 40 ? s.slice(0, 40) + '…' : s) + '」';
+    const el = (id) => document.getElementById(id), cut = cutMemo;
     const who = (n) => n.replace(/\s*(様|さま|さん)$/, '') + 'さん', from = who(q.name), next = to ? who(to) : '次の方';
     clearTimeout(memoWait); memoLeft = null; memoKept = null;
     memoEl.value = q.now; memoFromHistory = false; memoNote.textContent = '';
     writeMemo(q.name, q.r, q.was).catch((e) => { memoNote.textContent = from + 'の記録のメモを元に戻せませんでした（' + e.message + '）。'; });
     safeLS.remove(MEMO_KEY);
-    el('memoAskText').textContent = from + 'を記録した後に、メモを' + cut(q.now) + 'に書き替えてから、お名前を替えました。';
+    HRV.memo(q.name, q.was); // この方の脈を測っている途中なら、その記録に残すメモもそろえる
+    el('memoAskText').textContent = from + (q.late ? 'を記録している間に、メモを' : 'を記録した後に、メモを') + cut(q.now) + (q.was ? 'に書き替えて' : 'と書いて') + 'から、お名前を替えました。';
     const label = (b, big, small) => { b.textContent = big; b.appendChild(document.createElement('small')).textContent = small; };
     const a = el('memoAskNext'), b = el('memoAskPrev');
-    label(a, next + 'の分', from + 'の記録のメモは、元の' + cut(q.was) + 'のままにします。');
-    label(b, from + 'の分', from + 'の記録のメモを、' + cut(q.now) + 'に替えます。');
+    label(a, next + 'の分', q.was ? from + 'の記録のメモは、元の' + cut(q.was) + 'のままにします。' : from + 'の記録は、メモなしのままにします。');
+    label(b, from + 'の分', q.was ? from + 'の記録のメモを、' + cut(q.now) + 'に替えます。' : from + 'の記録に、このメモを付けます。');
     a.onclick = () => { memoAsk.hidden = true; memoNote.textContent = '記録した時に、このメモも一緒に残ります。'; };
     b.onclick = async () => {
       memoAsk.hidden = true;
       memoEl.value = '';
+      HRV.memo(q.name, q.now);
       try { await writeMemo(q.name, q.r, q.now); memoNote.textContent = 'メモを、' + from + 'の記録に残しました。'; }
       catch (e) { memoEl.value = q.now; memoNote.textContent = 'メモを残せませんでした（' + e.message + '）。'; }
     };
@@ -4381,7 +4493,10 @@
   let wordsPending = null; // まだ残していない文 { rec, name, words }
   let shareFile = null, wordsTimer = 0; // wordsTimer＝ひとことを書き終えて少し待つと自動で残す仕掛け
   clinicEl.value = safeLS.get(CLINIC_KEY) || '';
-  clinicEl.addEventListener('change', () => safeLS.set(CLINIC_KEY, clinicEl.value.trim()));
+  const keepClinic = () => safeLS.set(CLINIC_KEY, clinicEl.value.trim());
+  clinicEl.addEventListener('change', keepClinic);
+  // 欄の外を押さずに開き直しても消えぬように、打ったそばから残す。打ち替えの途中で空のまま閉じた時は、前の院名を残す
+  clinicEl.addEventListener('input', () => { if (clinicEl.value.trim()) keepClinic(); });
   function closeShare() {
     clearTimeout(wordsTimer);
     // 書いてすぐ閉じた・別の記録へ移った時も、書いた文はその記録に残す
@@ -4712,7 +4827,7 @@
     const wave = g('hrvWave'), wctx = wave.getContext('2d'), startB = g('hrvStart'), stopB = g('hrvStop'), camSel = g('hrvCam');
     const grab = document.createElement('canvas'); grab.width = 32; grab.height = 24;
     const gctx = grab.getContext('2d', { willReadFrequently: true });
-    let stream = null, track = null, torchOn = false, on = false, saving = false, chosenId = null, who = '', whoMemo = ''; // saving＝測り終えて、記録を書き込んでいる間
+    let stream = null, track = null, torchOn = false, on = false, saving = false, chosenId = null, who = '', whoMemo = '', memo0 = '', midMemo = ''; // memo0＝測り始めた時のメモ、midMemo＝測る間に書き替えてからお名前を替えた文、saving＝測り終えて、記録を書き込んでいる間
     // 寝る→立つ：phase は lie（寝て測る）→ cue（立つ合図）→ stand（立って測る）
     const LIE = 60, STAND = 75, STAND_MIN = 75; // 主な値（立った直後の最高・30:15比・1分の心拍数）は75秒で出そろう
     let kind = 'sit', phase = '', cueT = 0, standT = 0;
@@ -4941,7 +5056,8 @@
       // 前の記録を開いたままにしない（測る間に書いたメモが、前の記録に付かぬように）
       if (shownRecord) { shownRecord = null; clearStage('測り終えると、ここに結果が出ます。', ''); renderHistory(); showTools(); }
       memoForNext();
-      whoMemo = memoEl.value.trim(); // 測る間に別の方の記録を開いても、その方のメモが付かぬように、別に持っておく
+      whoMemo = memo0 = memoEl.value.trim(); // 測る間に別の方の記録を開いても、その方のメモが付かぬように、別に持っておく
+      midMemo = '';
       showStageFor(false);
       reset(); on = true;
       liveEl.innerHTML = '-- <small>拍/分</small>'; subEl.textContent = '';
@@ -5110,9 +5226,12 @@
       out.push('※ 起き抜け・食後・暑い部屋では上がりやすくなります。毎回同じ時間帯・同じ条件で測ってください。');
       return out;
     }
+    // 測る間に、メモをまるごと書き替えてから、お名前を替えた時。次の方のために先に書いた文かもしれないので、この方の記録には測り始めた時の文を残し、
+    // 書き替えた文は、測り終えた時に知らせる
+    function left(n) { if ((on || saving) && n === who && memo0 && rewrote(memo0, whoMemo)) { midMemo = whoMemo; whoMemo = memo0; } }
     async function save(m, r) {
       const name = who, when = new Date();
-      let list, record;
+      let list, record, back = null;
       saving = true; // 書き込む間に書き足したメモも、この方の分として受け取る
       const free = await saveTurn();
       try {
@@ -5120,6 +5239,7 @@
         const orth = m.view === 'hrvOrth';
         record = { date: when.toISOString(), saved: when.toISOString(), m: m, comments: orth ? orthComments(m, list, when) : commentsOf(m, list, when), thumb: orth ? orthThumb(m, r) : thumbOf(m, r) };
         if (whoMemo) record.memo = whoMemo;
+        back = keepFirst(name, list, memo0, whoMemo);
         keeping = { name: name, record: record };
         list.push(record);
         list.sort((a, b) => a.date.localeCompare(b.date));
@@ -5136,8 +5256,14 @@
       memoDraft = '';
       memoNote.textContent = record.memo ? 'メモも一緒に残しました。' : '';
       memoFromHistory = false;
-      memoKept = { name: name, r: record, memo: record.memo || '', now: record.memo || '' };
+      memoKept = { name: name, r: record, memo: whoMemo, now: whoMemo, late: false };
       catchUpMemo(record);
+      if (midMemo) {
+        const t = midMemo;
+        noteWith(memoNote.textContent + '測っている間に書いた' + cutMemo(t) + 'は、その後でお名前を替えたため、この記録に入れていません。', 'この記録のメモにする', () => {
+          if (memoKept && isShown(record)) { memoEl.value = memoKept.memo = t; memoEl.dispatchEvent(new Event('change')); }
+        });
+      } else if (back) sayFirst(back);
       showResult(m, record.comments, null);
       renderCompare(list, record);
       showTools();
@@ -5178,7 +5304,7 @@
       setSt('カメラを切り替えています…');
       try { await startCam(); } catch (e) { stop(); setSt('カメラが使えませんでした（' + (e.name || e) + '）。', '#c62828'); }
     });
-    return { stop: stop, busy: () => on, memo: (n, t) => { if ((on || saving) && n === who) whoMemo = t; }, box: box, analyze: analyze, view: () => kind === 'orth' ? 'hrvOrth' : 'hrv' };
+    return { stop: stop, busy: () => on, memo: (n, t) => { if ((on || saving) && n === who) { whoMemo = t; midMemo = ''; } }, left: left, box: box, analyze: analyze, view: () => kind === 'orth' ? 'hrvOrth' : 'hrv' };
   })();
 
   // ---- イベント ----
@@ -5280,6 +5406,7 @@
     // frozen＝記録の最中にお名前が替わり、前の方の写真で止まっている時も。カメラを終了した後の、最後の映像と数値も片づける
     const had = !!shownRecord || frozen || (source === 'camera' && !running && !/^まだ撮影/.test(metricsEl.textContent));
     const moved = movedMemo();
+    HRV.left(nameWas);
     if (!moved) saveLeft(true); // 欄を離れる前にお名前を替えた時も、書いたメモは前の方の記録に残す
     shownRecord = null;
     // 別のお客様に前のメモが付かないように消す。お名前より先に書いたメモと、記録の最中に次の方の分として書いたメモは残す
@@ -5363,9 +5490,11 @@
       const old = rec.m, m = JSON.parse(JSON.stringify(old));
       m.view = to;
       // 一行目（角度）は元の値の正負を返す。前屈の「指先からくるぶしの高さ」は、読み直した点から測る（後屈には無い）
-      const first = [m.rows[0][0], old.rows[0][1]];
+      const none = !old.rows.length; // 頭が写っておらず、角度の無い記録。向きだけ替える
+      const first = none ? [] : [m.rows[0][0], old.rows[0][1]];
       let extra = [];
-      if (sh) {
+      if (none) m.rows = [];
+      else if (sh) {
         const keep = [currentView, sitting];
         currentView = to; sitting = !!old.sit;
         try { extra = computeAt(sh.lm, null, sh.img.width, sh.img.height, typeof old.levelled === 'number' ? old.levelled : undefined).rows; }
@@ -5373,7 +5502,7 @@
         first[0] = extra[0][0];
         extra = extra.slice(1);
       } else first[0] = { flex: '上半身の前への曲がり', ext: '上半身の後ろへの反り', neckFlex: '顔の下向きの角度', neckExt: '顔の上向きの角度' }[VIEWS[to].motion];
-      m.rows = [[first[0], -first[1], old.rows[0][2], old.rows[0][3]]].concat(extra);
+      if (!none) m.rows = [[first[0], -first[1], old.rows[0][2], old.rows[0][3]]].concat(extra);
       if (isSweep) { // 曲線は残っている。反対の向きに一番大きく動いた所を探し直す
         const s = rec.series, v0 = s.v[0].map(x => -x);
         let k = 0; v0.forEach((x, i) => { if (x > v0[k]) k = i; });
