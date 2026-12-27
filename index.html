@@ -3678,6 +3678,7 @@
     const mo = !!(VIEWS[viewOf(after.m)] || {}).motion; // 動きの検査は、角度の線を描いた写真のまま比べる
     const lined = mo || isFaceRec(after); // 顔も、目・眉・口の線を描いた写真のまま比べる
     const [ia, ib] = await Promise.all([loadImage(lined ? before.thumb : before.ghost), loadImage(lined ? after.thumb : after.ghost)]);
+    const [na, nb] = lined ? await Promise.all([loadImage(before.ghost), loadImage(after.ghost)]) : [ia, ib]; // 「線を消す」を押した時に出す、線のない写真
     let failed = false;
     const ptsOf = async (rec, img) => { const h = await alignOf(rec, img); if (h.failed) failed = true; return h.pts; };
     const [pa, pb] = lined && before.al && after.al ? [before.al, after.al] : await Promise.all([ptsOf(before, ia), ptsOf(after, ib)]);
@@ -3705,16 +3706,28 @@
       const ds = adj ? adj.ds : 1, ox = adj ? adj.dx * W : 0, oy = adj ? adj.dy * H : 0;
       const sc = t.s * k * ds, ex = W / 2 + ds * ((t.tx - x0) * k - W / 2) + ox, ey = H / 2 + ds * ((t.ty - y0) * k - H / 2) + oy;
       g.setTransform(sc, 0, 0, sc, ex, ey);
-      g.drawImage(img, 0, 0);
+      g.drawImage(pair.lines ? img : img === ia ? na : nb, 0, 0, img.width, img.height);
       g.setTransform(1, 0, 0, 1, 0, 0);
-      if (pair.lines) tiltLines(g, rec, (p) => ({ x: p[0] * img.width * sc + ex, y: p[1] * img.height * sc + ey }), H, rec === before);
+      const at = (p) => ({ x: p[0] * img.width * sc + ex, y: p[1] * img.height * sc + ey });
+      if (pair.lines) { beautyLines(g, rec, at, H); tiltLines(g, rec, at, H, rec === before); } // 数値の字が線に隠れないよう、姿勢の線と字を後に描く
     };
     const canvas = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; };
-    const pair = { a: canvas(), b: canvas(), s: f.s, n: f.P.length, adj: { ds: 1, dx: 0, dy: 0 }, lines: true };
+    const pair = { a: canvas(), b: canvas(), s: f.s, n: f.P.length, adj: { ds: 1, dx: 0, dy: 0 }, lines: true, lined: lined, mo: mo };
     pair.redrawB = () => draw(pair.b, ib, { s: 1, tx: 0, ty: 0 }, null, after);
     pair.redrawA = () => draw(pair.a, ia, f, pair.adj, before);
     pair.redrawB(); pair.redrawA();
     return pair;
+  }
+  // そろえた写真に、美容の計測の線（くびれ・腰の幅・脚・お腹・あご下）を描く。撮った画面（drawBeauty）と同じ所に、同じ色で。顔は、線を描いた写真のまま比べる
+  const beautySegs = (m) => m && m.beauty && m.beauty.segs && !(VIEWS[m.view] || {}).face ? m.beauty.segs : [];
+  function beautyLines(g, rec, at, H) {
+    const lw = Math.max(2, H * 0.006);
+    beautySegs(rec && rec.m).forEach((s) => {
+      const a = at([s[0], s[1]]), c = at([s[2], s[3]]), color = s[4] || '#ff7aa8';
+      g.lineCap = 'round';
+      [['rgba(0,0,0,0.55)', lw * 1.8], [color, lw]].forEach(([k, w]) => { g.strokeStyle = k; g.lineWidth = w; g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(c.x, c.y); g.stroke(); });
+      g.fillStyle = color; [a, c].forEach(z => { g.beginPath(); g.arc(z.x, z.y, lw * 1.4, 0, Math.PI * 2); g.fill(); });
+    });
   }
   // そろえた写真に線を描く向き：正面・後ろ、横（立位・座位）、仰向け。動きの検査と顔は、線を描いた写真のまま比べる
   const linedView = (view) => { const v = VIEWS[view]; return crestView(view) || !!v && !v.motion && !!(v.side || v.supine); };
@@ -3883,21 +3896,21 @@
     function compose(g, mode, v) {
       const A = pair.a, B = pair.b, gap = Math.round(B.width * 0.03);
       g.fillStyle = '#fff'; g.fillRect(0, 0, g.canvas.width, g.canvas.height);
-      const m = B.height * 0.02;
+      const m = B.height * 0.02, ty = pair.mo ? B.height - m - Math.min(B.height * 0.05, B.width * 0.07) * 1.4 : m; // 動きの検査の写真は左上に角度の字があるので、札は下に置く
       if (mode === 'side') {
         g.drawImage(A, 0, 0); g.drawImage(B, A.width + gap, 0);
-        label(g, tagA, m, m); label(g, tagB, A.width + gap + m, m);
+        label(g, tagA, m, ty); label(g, tagB, A.width + gap + m, ty);
       } else if (mode === 'fade') {
         g.drawImage(A, 0, 0); g.globalAlpha = v; g.drawImage(B, 0, 0); g.globalAlpha = 1;
-        label(g, (v < 0.5 ? tagA : tagB) + '（' + Math.round(v * 100) + '％後）', m, m);
+        label(g, (v < 0.5 ? tagA : tagB) + '（' + Math.round(v * 100) + '％後）', m, ty);
       } else {
         const x = Math.round(B.width * v);
         g.drawImage(A, 0, 0);
         g.save(); g.beginPath(); g.rect(x, 0, B.width - x, B.height); g.clip(); g.drawImage(B, 0, 0); g.restore();
         g.fillStyle = '#fff'; g.fillRect(x - 2, 0, 4, B.height);
-        label(g, '← 前', m, m); const fs = Math.min(B.height * 0.05, B.width * 0.07);
+        label(g, '← 前', m, ty); const fs = Math.min(B.height * 0.05, B.width * 0.07);
         g.font = 'bold ' + Math.round(fs) + 'px "Yu Gothic UI", Meiryo, sans-serif';
-        label(g, '後 →', B.width - m - g.measureText('後 →').width - fs * 0.7, m);
+        label(g, '後 →', B.width - m - g.measureText('後 →').width - fs * 0.7, ty);
       }
     }
     // 送る画面はボタンを押したその場で開くため、画像のファイルは先に作っておく
@@ -3976,7 +3989,7 @@
     }));
     range.addEventListener('input', paintAligned);
     const lineBtn = box.querySelector('[data-aline]');
-    lineBtn.hidden = !(linedView(after.m.view) && after.al);
+    lineBtn.hidden = !(pair.lined || linedView(after.m.view) && after.al || beautySegs(after.m).length || after.m.beauty && after.m.beauty.bust); // 線のある写真だけ。顔と動きの検査は、線のない写真に差し替えて消す
     lineBtn.addEventListener('click', () => {
       pair.lines = !pair.lines;
       lineBtn.textContent = pair.lines ? '線を消す' : '線を出す';
