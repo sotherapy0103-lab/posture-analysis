@@ -3716,10 +3716,55 @@
     pair.redrawB(); pair.redrawA();
     return pair;
   }
-  // そろえた写真に、記録した点（手で直した点）から肩と骨盤の線と角度を描く。正面・後ろの姿勢だけ
+  // そろえた写真に線を描く向き：正面・後ろ、横（立位・座位）、仰向け。動きの検査と顔は、線を描いた写真のまま比べる
+  const linedView = (view) => { const v = VIEWS[view]; return crestView(view) || !!v && !v.motion && !!(v.side || v.supine); };
+  // 横（立位・座位）と仰向けの線。撮った画面（drawOverlay）と同じ所に、同じ色と言葉で描く
+  function sideLines(g, m, P, at, H) {
+    const v = VIEWS[m.view], W = g.canvas.width, lw = Math.max(2, H * 0.006), isNum = (x) => typeof x === 'number';
+    const ids = v.supine ? [LM.L_SH, LM.R_SH, LM.L_HIP, LM.R_HIP] : m.sit ? v.ids.slice(0, 4) : v.ids, from = !v.supine && m.noHead ? 1 : 0; // 頭が写っていなければ、耳の点を使わない
+    const q = ids.map((i) => P(i) && at(P(i)));
+    if (q.slice(from).some(z => !z)) return;
+    const line = (a, b, color, dash) => {
+      g.save(); g.strokeStyle = color; g.lineWidth = dash ? lw * 0.6 : lw; g.lineCap = dash ? 'butt' : 'round';
+      if (dash) g.setLineDash([lw * 3, lw * 2.5]);
+      g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke(); g.restore();
+    };
+    const dots = () => { g.fillStyle = '#fff'; q.slice(from).forEach(z => { g.beginPath(); g.arc(z.x, z.y, lw * 1.4, 0, Math.PI * 2); g.fill(); }); };
+    // 字は写真の幅に収める（まず少し縮め、それでも出るなら左へ寄せる）
+    const word = (text, x, y, color, mid) => {
+      const edge = W * 0.02;
+      let fs = Math.round(Math.max(14, H * 0.034)), w = 0;
+      for (;; fs--) {
+        g.font = 'bold ' + fs + 'px "Yu Gothic UI", Meiryo, sans-serif'; w = g.measureText(text).width;
+        if (w <= W - edge - (mid ? edge : x) || fs <= Math.max(12, H * 0.026)) break;
+      }
+      x = Math.max(edge, Math.min(mid ? x - w / 2 : x, W - edge - w));
+      g.lineWidth = fs * 0.22; g.lineJoin = 'round'; g.strokeStyle = 'rgba(0,0,0,0.8)'; g.strokeText(text, x, y);
+      g.fillStyle = color; g.fillText(text, x, y);
+    };
+    const half = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }), gap = lw * 3.5;
+    if (v.supine) {
+      const [ls, rs, lh, rh] = q, a = half(ls, rs), b = half(lh, rh);
+      const text = (t) => Math.abs(t) < 0.5 ? '0°' : (t > 0 ? '左' : '右') + 'が足側 ' + deg(Math.abs(t)) + '°';
+      line(a, b, 'rgba(255,255,255,0.85)', true); line(ls, rs, '#00e5a8'); line(lh, rh, '#ffb020'); dots();
+      if (isNum(m.shoulderTilt)) word('肩 ' + text(m.shoulderTilt), a.x, a.y + H * 0.05, '#00e5a8', true);
+      if (isNum(m.hipTilt)) word('骨盤 ' + text(m.hipTilt), b.x, b.y - gap, '#ffb020', true);
+      return;
+    }
+    const [ear, sh, hip, knee, ankle] = q;
+    // 基準の点線。立位はくるぶし、座位は腰から真上に伸ばす
+    const base = m.sit ? hip : ankle;
+    line(base, { x: base.x, y: (from ? sh.y : Math.min(ear.y, sh.y)) - H * 0.03 }, 'rgba(255,255,255,0.85)', true);
+    if (!from) line(ear, sh, '#7ab8ff');
+    line(sh, hip, '#00e5a8'); line(hip, knee, '#ffb020'); if (!m.sit) line(knee, ankle, '#ffb020'); dots();
+    if (!from && isNum(m.headFwd)) word('頭 ' + m.headFwd.toFixed(2), ear.x + gap, ear.y - gap * 1.8, '#7ab8ff');
+    if (isNum(m.lean)) word('上半身 ' + (m.lean >= 0 ? '前へ' : '後ろへ') + deg(Math.abs(m.lean)) + '°', sh.x + gap, (sh.y + hip.y) / 2, '#00e5a8');
+  }
+  // そろえた写真に、記録した点（手で直した点）から線と数値を描く。正面・後ろは肩と骨盤と膝、横と仰向けは sideLines
   function tiltLines(g, rec, at, H, dashed) {
     const m = rec && rec.m, al = rec && rec.al;
     if (m && m.beauty && m.beauty.bust) drawBust(g, m.beauty.bust.map(at), Math.max(3, H * 0.01), dashed);
+    if (m && al && linedView(m.view) && !crestView(m.view)) { sideLines(g, m, (i) => al[ALIGN_POSE.indexOf(i)], at, H); return; }
     if (!m || !al || !crestView(m.view) || typeof m.shoulderTilt !== 'number' || typeof m.hipTilt !== 'number') return;
     const P = (i) => al[ALIGN_POSE.indexOf(i)];
     const ls = P(11), rs = P(12), lh = P(23), rh = P(24);
@@ -3931,7 +3976,7 @@
     }));
     range.addEventListener('input', paintAligned);
     const lineBtn = box.querySelector('[data-aline]');
-    lineBtn.hidden = !(crestView(after.m.view) && after.al);
+    lineBtn.hidden = !(linedView(after.m.view) && after.al);
     lineBtn.addEventListener('click', () => {
       pair.lines = !pair.lines;
       lineBtn.textContent = pair.lines ? '線を消す' : '線を出す';
